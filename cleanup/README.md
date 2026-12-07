@@ -19,7 +19,7 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
 | `github-token` | No | `github.token` | GitHub token for deployments/containers/PR (defaults to automatic token) |
 | `github-admin-token` | No | `''` | GitHub token for environment deletion (needs repo admin permission) |
 | `api-base-url` | No | `https://operations-manager.rig.prd1.gn2.quattro.rijksapps.nl/api` | ZAD Operations Manager API base URL |
-| `delete-pr-comment` | No | `true` | Delete the deploy PR comment |
+| `delete-pr-comment` | No | `true` | Delete the deploy PR comment (runs on a `pull_request` and on a `pull_request_target` event) |
 | `comment-header` | No | `## 🚀 Preview Deployment` | Header of the deploy comment to find and delete |
 | `skip-bot-prs` | No | `true` | Skip cleanup for PRs created by bots (dependabot, renovate, pre-commit-ci, etc.) |
 | `max-retries` | No | `3` | Maximum number of retries for transient API errors (0 to disable) |
@@ -32,6 +32,7 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
 | Name                         | Description                                              |
 |------------------------------|----------------------------------------------------------|
 | `zad-deleted`                | Whether this run deleted the ZAD deployment (`true`/`false`). `false` when the deployment was already gone — a clean end state, not a failure |
+| `zad-delete-reason`          | Why the ZAD deployment was not deleted (`not_found` or `error`); empty when it was deleted. `zad-deleted` `false` with `not_found` is a clean end state, `error` means the delete itself failed |
 | `github-env-deleted`         | Whether the GitHub environment was deleted               |
 | `github-env-delete-reason`   | Why it was not deleted (`not_found`, `permission_denied`, `zad_delete_failed`, `unknown`); empty when it was deleted or when the delete step did not run |
 | `github-deployments-deleted` | Whether GitHub deployments were deleted                  |
@@ -190,7 +191,7 @@ Check cleanup results and take action:
 
 - name: Report cleanup results
   run: |
-    echo "ZAD deleted: ${{ steps.cleanup.outputs.zad-deleted }}"
+    echo "ZAD deleted: ${{ steps.cleanup.outputs.zad-deleted }} (${{ steps.cleanup.outputs.zad-delete-reason }})"
     echo "Environment deleted: ${{ steps.cleanup.outputs.github-env-deleted }}"
     echo "Container deleted: ${{ steps.cleanup.outputs.container-deleted }}"
 
@@ -209,7 +210,7 @@ Check cleanup results and take action:
 2. **Delete GitHub Deployments** (optional): Marks all deployments for the environment as inactive, then deletes them
 3. **Delete GitHub Environment** (optional): Deletes the GitHub environment — skipped when step 1 failed, because the environment is the handle `scheduled-cleanup` uses to find and retry the leftover deployment
 4. **Delete Container Image** (optional): Finds and deletes the container version with the specified tag — skipped when step 1 failed, because a live deployment may still use the image
-5. **Delete PR Comment** (optional): Removes the deploy comment from the PR
+5. **Delete PR Comment** (optional): Removes the deploy comment from the PR. Runs on a `pull_request` event and on a `pull_request_target` event, because GitHub sends no `pull_request` event for a PR with a merge conflict, so closing a stale branch only ever produces the `pull_request_target` run
 
 Each step runs independently and won't fail the action if it fails (cleanup is best-effort). Check the outputs to see what was actually deleted.
 

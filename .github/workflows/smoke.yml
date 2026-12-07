@@ -952,7 +952,341 @@ jobs:
             exit 1
           fi
           grep -q 'environments/pr123 ' "$GH_STUB_LOG" || { echo "::error::no delete for the plain environment name"; exit 1; }
+      - name: The deployment was already gone
+        run: |
+          {
+            echo 'ZAD_STUB_DELETE={"deleted":false,"reason":"not_found"}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-not-found.log"
+          } >> "$GITHUB_ENV"
 
+      - name: Cleanup of a deployment that is already gone
+        id: gone
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr123
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-container: 'false'
+          delete-pr-comment: 'false'
+
+      - name: not_found is a clean end state, and says so
+        env:
+          DELETED: ${{ steps.gone.outputs.zad-deleted }}
+          REASON: ${{ steps.gone.outputs.zad-delete-reason }}
+        run: |
+          # Without the reason a workflow cannot tell "was already gone" from "the
+          # delete failed": zad-deleted is false either way.
+          [ "$DELETED" = "false" ] || { echo "::error::expected zad-deleted=false, got '$DELETED'"; exit 1; }
+          [ "$REASON" = "not_found" ] || { echo "::error::expected zad-delete-reason=not_found, got '$REASON'"; exit 1; }
+
+      - name: The comment delete must also run on pull_request_target
+        # A pull_request_target event cannot be faked in a workflow, so the condition
+        # itself is the assertion. GitHub sends no pull_request event for a PR with a
+        # merge conflict, so closing a stale branch only ever produces the target run.
+        run: |
+          CONDITION=$(yq eval '.runs.steps[] | select(.id == "delete-pr-comment") | .if' cleanup/action.yml)
+          echo "$CONDITION"
+          for EVENT in 'pull_request' 'pull_request_target'; do
+            echo "$CONDITION" | grep -qF "github.event_name == '$EVENT'" || {
+              echo "::error::the delete-pr-comment condition does not cover $EVENT"
+              exit 1
+            }
+          done
+
+  scheduled-cleanup:
+    name: scheduled-cleanup
+    runs-on: ubuntu-latest
+    # Every case writes its own stub log paths: GITHUB_ENV carries a value into every
+    # later step, so a shared log makes an assertion read the previous case's calls.
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Put the stubs on PATH
+        run: |
+          chmod +x tests/stubs/*
+          echo "$PWD/tests/stubs" >> "$GITHUB_PATH"
+
+      - name: ZAD holds pr-1 (closed PR) and pr-2 (open PR)
+        run: |
+          {
+            printf 'ZAD_STUB_LIST=[%s,%s]\n' \
+              '{"deployment":"pr-1","last_synced_at":"2026-01-01T00:00:00Z"}' \
+              '{"deployment":"pr-2","last_synced_at":"2026-01-01T00:00:00Z"}'
+            echo 'GH_STUB_PULL_1={"state":"closed"}'
+            echo 'GH_STUB_PULL_1_STATUS=200 OK'
+            echo 'GH_STUB_PULL_2={"state":"open"}'
+            echo 'GH_STUB_PULL_2_STATUS=200 OK'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-zad-source.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-zad-source.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Discovery through ZAD itself
+        id: zad-source
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+
+      - name: Only the closed PR's deployment is deleted, without touching environments
+        env:
+          STALE: ${{ steps.zad-source.outputs.stale-environments }}
+          CLEANED: ${{ steps.zad-source.outputs.cleaned-count }}
+        run: |
+          echo "--- zad calls ---"; cat "$ZAD_STUB_LOG"
+
+          [ "$STALE" = '["pr-1"]' ] || { echo "::error::expected [\"pr-1\"], got '$STALE'"; exit 1; }
+          [ "$CLEANED" = "1" ] || { echo "::error::expected cleaned-count=1, got '$CLEANED'"; exit 1; }
+          grep -q 'deployment delete pr-1 ' "$ZAD_STUB_LOG" || { echo "::error::pr-1 was not deleted"; exit 1; }
+          if grep -q 'deployment delete pr-2 ' "$ZAD_STUB_LOG"; then
+            echo "::error::pr-2 belongs to an open PR and must not be deleted"
+            exit 1
+          fi
+
+          # A project without GitHub environments has nothing to list, so a run that
+          # still reads the listing would find nothing and silently clean up nothing.
+          if [ -f "$GH_STUB_LOG" ] && grep -q '/environments' "$GH_STUB_LOG"; then
+            echo "::error::the environments listing was used while source is zad"
+            grep '/environments' "$GH_STUB_LOG"
+            exit 1
+          fi
+
+      - name: The ZAD deployment list fails
+        run: |
+          {
+            echo 'ZAD_STUB_LIST_EXIT=1'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-list-fails.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-list-fails.log"
+          } >> "$GITHUB_ENV"
+
+      - name: A failed list must fail the action
+        id: list-fails
+        continue-on-error: true
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+
+      - name: A list that could not be read is not an empty list
+        run: |
+          # The failure mode this guards: "no deployments found, nothing to do", green.
+          [ "${{ steps.list-fails.outcome }}" = "failure" ] || {
+            echo "::error::expected the action to fail, got '${{ steps.list-fails.outcome }}'"
+            exit 1
+          }
+          [ ! -f "$ZAD_STUB_LOG" ] || ! grep -q 'deployment delete' "$ZAD_STUB_LOG" || {
+            echo "::error::nothing may be deleted after a failed list"
+            exit 1
+          }
+
+      - name: One PR lookup answers 500
+        run: |
+          {
+            echo 'ZAD_STUB_LIST_EXIT='
+            printf 'ZAD_STUB_LIST=[%s,%s]\n' \
+              '{"deployment":"pr-1","last_synced_at":"2026-01-01T00:00:00Z"}' \
+              '{"deployment":"pr-5","last_synced_at":"2026-01-01T00:00:00Z"}'
+            echo 'GH_STUB_PULL_5_STATUS=500 Internal Server Error'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-lookup-fails.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-lookup-fails.log"
+          } >> "$GITHUB_ENV"
+
+      - name: A failed PR lookup leaves its deployment alone
+        id: lookup-fails
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+
+      - name: The 500 is reported, and the other stale deployment is still cleaned
+        env:
+          STALE: ${{ steps.lookup-fails.outputs.stale-environments }}
+          LOOKUP_FAILED: ${{ steps.lookup-fails.outputs.lookup-failed-count }}
+        run: |
+          echo "--- zad calls ---"; cat "$ZAD_STUB_LOG"
+
+          # A 500 or a rate limit is no proof that the PR is closed, so the preview stays.
+          [ "$LOOKUP_FAILED" = "1" ] || { echo "::error::expected lookup-failed-count=1, got '$LOOKUP_FAILED'"; exit 1; }
+          [ "$STALE" = '["pr-1"]' ] || { echo "::error::expected [\"pr-1\"], got '$STALE'"; exit 1; }
+          grep -q 'deployment delete pr-1 ' "$ZAD_STUB_LOG" || { echo "::error::pr-1 was not cleaned up"; exit 1; }
+          if grep -q 'deployment delete pr-5 ' "$ZAD_STUB_LOG"; then
+            echo "::error::pr-5 was deleted on a failed lookup"
+            exit 1
+          fi
+
+      - name: The same run, now with fail-on-error
+        run: |
+          {
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-lookup-fails-strict.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-lookup-fails-strict.log"
+          } >> "$GITHUB_ENV"
+
+      - name: fail-on-error turns a failed lookup into a failed action
+        id: lookup-fails-strict
+        continue-on-error: true
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          fail-on-error: 'true'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+
+      - name: Cleaning up first, failing after
+        run: |
+          [ "${{ steps.lookup-fails-strict.outcome }}" = "failure" ] || {
+            echo "::error::expected the action to fail, got '${{ steps.lookup-fails-strict.outcome }}'"
+            exit 1
+          }
+          grep -q 'deployment delete pr-1 ' "$ZAD_STUB_LOG" || {
+            echo "::error::pr-1 must still be cleaned up before the action fails"
+            exit 1
+          }
+
+      - name: Two container packages for one deployment
+        run: |
+          {
+            printf 'ZAD_STUB_LIST=[%s]\n' '{"deployment":"pr-1","last_synced_at":"2026-01-01T00:00:00Z"}'
+            echo 'GH_STUB_PULL_5_STATUS='
+            printf 'GH_STUB_VERSIONS_app=[%s]\n' '{"id":111,"metadata":{"container":{"tags":["pr-1"]}}}'
+            printf 'GH_STUB_VERSIONS_app_worker=[%s]\n' '{"id":222,"metadata":{"container":{"tags":["pr-1"]}}}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-two-packages.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-two-packages.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Both images are deleted
+        id: two-packages
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-names: "app app-worker"
+
+      - name: Every package loses the version tagged pr-1
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          for CALL in \
+            'orgs/testorg/packages/container/app/versions/111 -X DELETE' \
+            'orgs/testorg/packages/container/app-worker/versions/222 -X DELETE'; do
+            grep -qF "$CALL" "$GH_STUB_LOG" || { echo "::error::missing call: $CALL"; exit 1; }
+          done
+
+      - name: The ZAD delete fails
+        run: |
+          {
+            echo 'ZAD_STUB_DELETE_EXIT=1'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-delete-fails.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-delete-fails.log"
+          } >> "$GITHUB_ENV"
+
+      - name: A failed ZAD delete counts as a failure
+        id: delete-fails
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-names: "app app-worker"
+
+      - name: failed-count reports it, and the images stay
+        env:
+          FAILED: ${{ steps.delete-fails.outputs.failed-count }}
+          CLEANED: ${{ steps.delete-fails.outputs.cleaned-count }}
+        run: |
+          [ "$FAILED" = "1" ] || { echo "::error::expected failed-count=1, got '$FAILED'"; exit 1; }
+          [ "$CLEANED" = "0" ] || { echo "::error::expected cleaned-count=0, got '$CLEANED'"; exit 1; }
+
+          # A live deployment still pulls its image.
+          if [ -f "$GH_STUB_LOG" ] && grep -q 'versions/.* -X DELETE' "$GH_STUB_LOG"; then
+            echo "::error::an image was deleted under a deployment that is still there"
+            cat "$GH_STUB_LOG"
+            exit 1
+          fi
+
+      - name: The same failed delete, now with fail-on-error
+        run: |
+          {
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-delete-fails-strict.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-delete-fails-strict.log"
+          } >> "$GITHUB_ENV"
+
+      - name: fail-on-error turns a failed cleanup into a failed action
+        id: delete-fails-strict
+        continue-on-error: true
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          fail-on-error: 'true'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+
+      - name: The action must go red
+        run: |
+          [ "${{ steps.delete-fails-strict.outcome }}" = "failure" ] || {
+            echo "::error::expected the action to fail, got '${{ steps.delete-fails-strict.outcome }}'"
+            exit 1
+          }
+
+      - name: GitHub holds one environment pr-3, for a closed PR
+        run: |
+          {
+            echo 'ZAD_STUB_DELETE_EXIT='
+            echo 'ZAD_STUB_LIST='
+            printf 'GH_STUB_ENVIRONMENTS={"environments":[%s]}\n' \
+              '{"name":"pr-3","updated_at":"2026-01-01T00:00:00Z"}'
+            echo 'GH_STUB_PULL_3={"state":"closed"}'
+            echo 'GH_STUB_PULL_3_STATUS=200 OK'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-environments.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-environments.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Without source the environments listing is still the discovery mechanism
+        id: environments
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+
+      - name: pr-3 is found through its environment and cleaned up
+        env:
+          STALE: ${{ steps.environments.outputs.stale-environments }}
+          CLEANED: ${{ steps.environments.outputs.cleaned-count }}
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          [ "$STALE" = '["pr-3"]' ] || { echo "::error::expected [\"pr-3\"], got '$STALE'"; exit 1; }
+          [ "$CLEANED" = "1" ] || { echo "::error::expected cleaned-count=1, got '$CLEANED'"; exit 1; }
+          grep -q '/environments?per_page=100&page=1' "$GH_STUB_LOG" || {
+            echo "::error::the environments listing was not read"
+            exit 1
+          }
+          grep -q 'deployment delete pr-3 ' "$ZAD_STUB_LOG" || { echo "::error::pr-3 was not deleted"; exit 1; }
   zad-common:
     name: zad-common
     runs-on: ubuntu-latest

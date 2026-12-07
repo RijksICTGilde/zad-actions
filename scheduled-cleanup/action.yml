@@ -14,6 +14,12 @@ inputs:
   project-id:
     description: 'ZAD project identifier (e.g., regel-k4c)'
     required: true
+  source:
+    description: >-
+      Where to look for PR deployments: 'github-environments' (the repository's
+      GitHub environments) or 'zad' (the project's ZAD deployments)
+    required: false
+    default: 'github-environments'
   environment-pattern:
     description: 'Regex pattern to match PR environments (e.g., "^pr-?[0-9]+$")'
     required: false
@@ -28,6 +34,12 @@ inputs:
     default: '0'
   dry-run:
     description: 'List stale environments without deleting'
+    required: false
+    default: 'false'
+  fail-on-error:
+    description: >-
+      Exit non-zero when a PR state could not be read or a cleanup failed,
+      after cleaning up everything that could be cleaned up
     required: false
     default: 'false'
   delete-github-env:
@@ -48,6 +60,12 @@ inputs:
     default: ''
   container-name:
     description: 'Container package name (for image deletion)'
+    required: false
+    default: ''
+  container-names:
+    description: >-
+      Container package names separated by whitespace or newlines, for projects
+      with more than one image; combined with container-name
     required: false
     default: ''
   github-token:
@@ -89,10 +107,33 @@ outputs:
   stale-environments:
     description: 'JSON array of stale environment names'
     value: ${{ steps.find-stale.outputs.stale-environments }}
+  failed-count:
+    description: 'Number of stale deployments that were found but not fully cleaned up'
+    value: ${{ steps.cleanup.outputs.failed-count || '0' }}
+  lookup-failed-count:
+    description: >-
+      Number of deployments left in place because their PR state could not be read
+      (a failed lookup is no proof that the PR is closed)
+    value: ${{ steps.find-stale.outputs.lookup-failed-count }}
 
 runs:
   using: 'composite'
   steps:
+    - name: Setup uv for discovery
+      if: inputs.source == 'zad'
+      uses: astral-sh/setup-uv@v7
+      with:
+        version: "0.12.17"
+        enable-cache: "false"
+
+    - name: Install zad-cli for discovery
+      if: inputs.source == 'zad'
+      shell: bash
+      run: |
+        # shellcheck source=../scripts/zad-common.sh
+        source "$GITHUB_ACTION_PATH/../scripts/zad-common.sh"
+        install_zad_cli
+
     - name: Find stale environments
       id: find-stale
       shell: bash
@@ -100,9 +141,14 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         GITHUB_REPOSITORY: ${{ github.repository }}
         PROJECT_ID: ${{ inputs.project-id }}
+        SOURCE: ${{ inputs.source }}
         ENV_PATTERN: ${{ inputs.environment-pattern }}
         PR_NUMBER_PATTERN: ${{ inputs.pr-number-pattern }}
         MAX_AGE_DAYS: ${{ inputs.max-age-days }}
+        ZAD_API_KEY: ${{ inputs.api-key }}
+        ZAD_API_URL: ${{ inputs.api-base-url }}
+        ZAD_PROJECT_ID: ${{ inputs.project-id }}
+        NO_COLOR: '1'
       run: |
         # Validate inputs (fail early before expensive scanning)
         if ! echo "$PROJECT_ID" | grep -qE '^[a-zA-Z0-9._-]+$'; then
@@ -113,6 +159,13 @@ runs:
           echo "Error: max-age-days must be a non-negative integer"
           exit 1
         fi
+        case "$SOURCE" in
+          github-environments | zad) ;;
+          *)
+            echo "Error: source must be 'github-environments' or 'zad'"
+            exit 1
+            ;;
+        esac
 
         # Validate environment-pattern length and basic safety
         if [ ${#ENV_PATTERN} -gt 200 ]; then
@@ -168,30 +221,52 @@ runs:
           fi
         }
 
-        echo "Scanning GitHub environments matching pattern: $ENV_PATTERN"
-
-        # Fetch all environments (paginated)
+        # Both sources produce the same list: a name and a last-changed timestamp per line.
         ALL_ENVS=""
-        PAGE=1
-        while true; do
-          PAGE_RESULT=$(gh_api_throttled "repos/$GITHUB_REPOSITORY/environments?per_page=100&page=$PAGE" \
-            | jq -r '.environments[] | .name + "\t" + .updated_at' 2>/dev/null || echo "")
-          if [ -z "$PAGE_RESULT" ]; then
-            break
+
+        if [ "$SOURCE" = "zad" ]; then
+          echo "Listing ZAD deployments matching pattern: $ENV_PATTERN"
+
+          # A failed listing must never read as "nothing to do".
+          if ! LIST_JSON=$(zad --output json deployment list); then
+            echo "::error::Could not list the deployments of ZAD project '$ZAD_PROJECT_ID'"
+            printf '%s\n' "$LIST_JSON"
+            exit 1
           fi
-          ALL_ENVS="${ALL_ENVS}${PAGE_RESULT}"$'\n'
-          PAGE=$((PAGE + 1))
-          # Safety limit
-          if [ "$PAGE" -gt 50 ]; then
-            echo "::warning::Reached pagination limit (5000 environments)"
-            break
+          if ! ALL_ENVS=$(printf '%s\n' "$LIST_JSON" \
+            | jq -r '.[] | (.deployment // "") + "\t" + (.last_synced_at // "")'); then
+            echo "::error::Could not read the ZAD deployment list"
+            printf '%s\n' "$LIST_JSON"
+            exit 1
           fi
-        done
+          ALL_ENVS="${ALL_ENVS}"$'\n'
+        else
+          echo "Scanning GitHub environments matching pattern: $ENV_PATTERN"
+
+          # Fetch all environments (paginated)
+          PAGE=1
+          while true; do
+            PAGE_RESULT=$(gh_api_throttled "repos/$GITHUB_REPOSITORY/environments?per_page=100&page=$PAGE" \
+              | jq -r '.environments[] | .name + "\t" + .updated_at' 2>/dev/null || echo "")
+            if [ -z "$PAGE_RESULT" ]; then
+              break
+            fi
+            ALL_ENVS="${ALL_ENVS}${PAGE_RESULT}"$'\n'
+            PAGE=$((PAGE + 1))
+            # Safety limit
+            if [ "$PAGE" -gt 50 ]; then
+              echo "::warning::Reached pagination limit (5000 environments)"
+              break
+            fi
+          done
+        fi
 
         # Filter environments matching the pattern
         STALE_ENVS=""
         STALE_COUNT=0
         STALE_JSON="[]"
+        LOOKUP_FAILED=""
+        LOOKUP_FAILED_COUNT=0
 
         while IFS=$'\t' read -r ENV_NAME UPDATED_AT; do
           [ -z "$ENV_NAME" ] && continue
@@ -207,8 +282,17 @@ runs:
           # Extract PR number and check if PR is still open
           PR_NUMBER=$(echo "$ENV_NAME" | sed "$PR_NUMBER_PATTERN")
           if echo "$PR_NUMBER" | grep -qE '^[0-9]+$'; then
-            PR_STATE=$(gh_api_throttled "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
-              | jq -r '.state' 2>/dev/null || echo "unknown")
+            PR_STATE=""
+            if PR_BODY=$(gh_api_throttled "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"); then
+              PR_STATE=$(printf '%s\n' "$PR_BODY" | jq -r '.state // empty' 2>/dev/null || echo "")
+            fi
+            if [ -z "$PR_STATE" ]; then
+              # A failed lookup is no proof that the PR is closed, so the deployment stays.
+              echo "::warning::Could not read the state of PR #$PR_NUMBER for '$ENV_NAME'; leaving it in place"
+              LOOKUP_FAILED="${LOOKUP_FAILED}${LOOKUP_FAILED:+ }${ENV_NAME}"
+              LOOKUP_FAILED_COUNT=$((LOOKUP_FAILED_COUNT + 1))
+              continue
+            fi
             if [ "$PR_STATE" != "open" ]; then
               IS_STALE=true
               REASON="PR #$PR_NUMBER is $PR_STATE"
@@ -242,22 +326,29 @@ runs:
         done <<< "$ALL_ENVS"
 
         echo "Found $STALE_COUNT stale environment(s)"
-        echo "stale-count=$STALE_COUNT" >> "$GITHUB_OUTPUT"
-        # stale-environments is compact JSON on a single line (jq -c above)
-        echo "stale-environments=$STALE_JSON" >> "$GITHUB_OUTPUT"
+        if [ "$LOOKUP_FAILED_COUNT" -gt 0 ]; then
+          echo "Left $LOOKUP_FAILED_COUNT deployment(s) in place after a failed PR lookup: $LOOKUP_FAILED"
+        fi
+        {
+          echo "stale-count=$STALE_COUNT"
+          echo "lookup-failed-count=$LOOKUP_FAILED_COUNT"
+          echo "lookup-failed-environments=$LOOKUP_FAILED"
+          # stale-environments is compact JSON on a single line (jq -c above)
+          echo "stale-environments=$STALE_JSON"
+        } >> "$GITHUB_OUTPUT"
 
         # Write stale list to temp file for next step
         echo "$STALE_ENVS" > "$RUNNER_TEMP/stale-envs.txt"
 
     - name: Setup uv
-      if: steps.find-stale.outputs.stale-count != '0'
+      if: inputs.source != 'zad' && steps.find-stale.outputs.stale-count != '0'
       uses: astral-sh/setup-uv@v7
       with:
         version: "0.12.17"
         enable-cache: "false"
 
     - name: Install zad-cli
-      if: steps.find-stale.outputs.stale-count != '0'
+      if: inputs.source != 'zad' && steps.find-stale.outputs.stale-count != '0'
       shell: bash
       run: |
         # shellcheck source=../scripts/zad-common.sh
@@ -282,6 +373,7 @@ runs:
         DELETE_CONTAINER: ${{ inputs.delete-container }}
         CONTAINER_ORG: ${{ inputs.container-org }}
         CONTAINER_NAME: ${{ inputs.container-name }}
+        CONTAINER_NAMES: ${{ inputs.container-names }}
         GH_TOKEN: ${{ inputs.github-token }}
         GH_ADMIN_TOKEN: ${{ inputs.github-admin-token }}
         GITHUB_REPOSITORY: ${{ github.repository }}
@@ -308,12 +400,30 @@ runs:
           exit 1
         fi
 
+        # Union of container-name and container-names, whitespace separated.
+        CONTAINER_PACKAGES=""
+        for PACKAGE in $CONTAINER_NAME $CONTAINER_NAMES; do
+          if ! echo "$PACKAGE" | grep -qE '^[a-zA-Z0-9._-]+$'; then
+            echo "Error: container name contains invalid characters (allowed: a-z, A-Z, 0-9, ., _, -)"
+            exit 1
+          fi
+          case " $CONTAINER_PACKAGES " in
+            *" $PACKAGE "*) continue ;;
+          esac
+          CONTAINER_PACKAGES="${CONTAINER_PACKAGES}${PACKAGE} "
+        done
+
         CLEANED=0
+        FAILED=0
+        FAILED_ENVS=""
         ADMIN_ACCESS_BROKEN=false
 
         if [ "$DRY_RUN" = "true" ]; then
           echo "DRY RUN - no deletions will be performed"
-          echo "cleaned-count=0" >> "$GITHUB_OUTPUT"
+          {
+            echo "cleaned-count=0"
+            echo "failed-count=0"
+          } >> "$GITHUB_OUTPUT"
           exit 0
         fi
 
@@ -413,29 +523,63 @@ runs:
 
           # 4. Delete container image (kept while the ZAD deployment still uses it:
           # deleting it under a live deployment causes ImagePullBackOff on the next pod restart)
-          if [ "$DELETE_CONTAINER" = "true" ] && [ -n "$CONTAINER_ORG" ] && [ -n "$CONTAINER_NAME" ]; then
+          if [ "$DELETE_CONTAINER" = "true" ] && [ -n "$CONTAINER_ORG" ] && [ -n "$CONTAINER_PACKAGES" ]; then
             if [ "$DELETE_RESULT" != "true" ] && [ "$DELETE_REASON" != "not_found" ]; then
-              echo "Keeping container image for '$ENV_NAME': the ZAD deployment could not be deleted and may still use the image (retried next run)"
+              echo "Keeping container images for '$ENV_NAME': the ZAD deployment could not be deleted and may still use them (retried next run)"
             else
               # Use environment name as container tag (common pattern: pr-123)
               PR_NUM=$(echo "$ENV_NAME" | sed "$PR_NUMBER_PATTERN")
               CONTAINER_TAG="pr-$PR_NUM"
-              VERSIONS=$(gh api "orgs/$CONTAINER_ORG/packages/container/$CONTAINER_NAME/versions" 2>/dev/null | \
-                jq -r --arg tag "$CONTAINER_TAG" '.[] | select(.metadata.container.tags | index($tag)) | .id' 2>/dev/null || echo "")
-              for VERSION_ID in $VERSIONS; do
-                if gh api "orgs/$CONTAINER_ORG/packages/container/$CONTAINER_NAME/versions/$VERSION_ID" -X DELETE 2>/dev/null; then
-                  echo "Container version $VERSION_ID deleted for tag '$CONTAINER_TAG'"
-                else
-                  echo "::warning::Failed to delete container version $VERSION_ID"
-                fi
+              for PACKAGE in $CONTAINER_PACKAGES; do
+                VERSIONS=$(gh api "orgs/$CONTAINER_ORG/packages/container/$PACKAGE/versions" 2>/dev/null | \
+                  jq -r --arg tag "$CONTAINER_TAG" '.[] | select(.metadata.container.tags | index($tag)) | .id' 2>/dev/null || echo "")
+                for VERSION_ID in $VERSIONS; do
+                  if gh api "orgs/$CONTAINER_ORG/packages/container/$PACKAGE/versions/$VERSION_ID" -X DELETE 2>/dev/null; then
+                    echo "Container version $VERSION_ID of '$PACKAGE' deleted for tag '$CONTAINER_TAG'"
+                  else
+                    echo "::warning::Failed to delete container version $VERSION_ID of '$PACKAGE'"
+                  fi
+                done
               done
             fi
           fi
 
           if [ "$ENV_SUCCESS" = "true" ]; then
             CLEANED=$((CLEANED + 1))
+          else
+            FAILED=$((FAILED + 1))
+            FAILED_ENVS="${FAILED_ENVS}${FAILED_ENVS:+ }${ENV_NAME}"
           fi
         done < "$RUNNER_TEMP/stale-envs.txt"
 
         echo "Successfully cleaned $CLEANED environment(s)"
-        echo "cleaned-count=$CLEANED" >> "$GITHUB_OUTPUT"
+        if [ "$FAILED" -gt 0 ]; then
+          echo "Failed to fully clean $FAILED environment(s): $FAILED_ENVS"
+        fi
+        {
+          echo "cleaned-count=$CLEANED"
+          echo "failed-count=$FAILED"
+          echo "failed-environments=$FAILED_ENVS"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Report cleanup errors
+      if: inputs.fail-on-error == 'true'
+      shell: bash
+      env:
+        LOOKUP_FAILED_COUNT: ${{ steps.find-stale.outputs.lookup-failed-count }}
+        LOOKUP_FAILED_ENVS: ${{ steps.find-stale.outputs.lookup-failed-environments }}
+        FAILED_COUNT: ${{ steps.cleanup.outputs.failed-count }}
+        FAILED_ENVS: ${{ steps.cleanup.outputs.failed-environments }}
+      run: |
+        STATUS=0
+
+        if [ "${LOOKUP_FAILED_COUNT:-0}" -gt 0 ]; then
+          echo "::error::Could not read the PR state of: $LOOKUP_FAILED_ENVS (left in place)"
+          STATUS=1
+        fi
+        if [ "${FAILED_COUNT:-0}" -gt 0 ]; then
+          echo "::error::Could not fully clean up: $FAILED_ENVS"
+          STATUS=1
+        fi
+
+        exit "$STATUS"

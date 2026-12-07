@@ -33,9 +33,41 @@ emit() {  # emit <status> [body]
   case "$1" in 2*) return 0 ;; *) return 1 ;; esac
 }
 
+# A variable name cannot hold every character a package name can, so the package
+# is looked up with everything outside [A-Za-z0-9_] folded to an underscore:
+# the versions of 'app-worker' come from GH_STUB_VERSIONS_app_worker.
+stub_var() {  # stub_var <prefix> <key> [default]
+  local suffix name
+  suffix=$(printf '%s' "$2" | tr -c 'A-Za-z0-9_' '_')
+  name="$1_$suffix"
+  printf '%s' "${!name:-${3:-}}"
+}
+
 case "$ENDPOINT:$METHOD" in
   */environments/*:DELETE) emit "${GH_STUB_ENV_DELETE:-204 No Content}" ;;
   */environments/*:GET)    emit "${GH_STUB_ENV_GET:-404 Not Found}" ;;
+  # The environments listing, which is paginated: only page 1 carries the
+  # environments, so the caller's page loop ends instead of running forever.
+  */environments*:GET)
+    # The page number is read off the last 'page=' and not matched as a substring:
+    # 'per_page=100' contains 'page=1', so a glob answered every page with page one's
+    # environments and the caller's loop ran to its safety limit.
+    case "${ENDPOINT##*page=}" in
+      1)  emit "200 OK" "${GH_STUB_ENVIRONMENTS:-{\"environments\":[]\}}" ;;
+      *)  emit "200 OK" '{"environments":[]}' ;;
+    esac
+    ;;
+  # A single pull request, per number: GH_STUB_PULL_<n> is the body and
+  # GH_STUB_PULL_<n>_STATUS the status, so a 500 can be answered for one PR only.
+  */pulls/*:GET)
+    PR_NUMBER="${ENDPOINT##*/}"
+    emit "$(stub_var GH_STUB_PULL "${PR_NUMBER}_STATUS" "404 Not Found")" "$(stub_var GH_STUB_PULL "$PR_NUMBER")"
+    ;;
+  */packages/container/*/versions:GET)
+    PACKAGE="${ENDPOINT%/versions}"; PACKAGE="${PACKAGE##*/}"
+    emit "200 OK" "$(stub_var GH_STUB_VERSIONS "$PACKAGE" "[]")"
+    ;;
+  */versions/*:DELETE)     emit "204 No Content" ;;
   */deployments*:GET)      emit "200 OK" "${GH_STUB_DEPLOYMENTS:-}" ;;
   */deployments/*:*)       emit "204 No Content" ;;
   *)                       emit "200 OK" "[]" ;;

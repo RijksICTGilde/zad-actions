@@ -403,6 +403,13 @@ runs:
           exit 1
         fi
 
+        # The org and every package name land in a gh api URL path, so a value with a
+        # slash would re-point the request at another package.
+        if [ -n "$CONTAINER_ORG" ] && ! echo "$CONTAINER_ORG" | grep -qE '^[a-zA-Z0-9._-]+$'; then
+          echo "Error: container-org contains invalid characters (allowed: a-z, A-Z, 0-9, ., _, -)"
+          exit 1
+        fi
+
         # Union of container-name and container-names, whitespace separated.
         CONTAINER_PACKAGES=""
         for PACKAGE in $CONTAINER_NAME $CONTAINER_NAMES; do

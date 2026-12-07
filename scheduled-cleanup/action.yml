@@ -112,8 +112,8 @@ outputs:
     value: ${{ steps.cleanup.outputs.failed-count || '0' }}
   lookup-failed-count:
     description: >-
-      Number of deployments left in place because their PR state could not be read
-      (a failed lookup is no proof that the PR is closed)
+      Number of deployments whose PR state could not be read (a failed lookup is no
+      proof that the PR is closed, so only the age check can still mark them stale)
     value: ${{ steps.find-stale.outputs.lookup-failed-count }}
 
 runs:
@@ -287,13 +287,12 @@ runs:
               PR_STATE=$(printf '%s\n' "$PR_BODY" | jq -r '.state // empty' 2>/dev/null || echo "")
             fi
             if [ -z "$PR_STATE" ]; then
-              # A failed lookup is no proof that the PR is closed, so the deployment stays.
-              echo "::warning::Could not read the state of PR #$PR_NUMBER for '$ENV_NAME'; leaving it in place"
+              # A failed lookup is no proof that the PR is closed, so only the age
+              # check below can still mark this deployment stale.
+              echo "::warning::Could not read the state of PR #$PR_NUMBER for '$ENV_NAME'; only the age check applies"
               LOOKUP_FAILED="${LOOKUP_FAILED}${LOOKUP_FAILED:+ }${ENV_NAME}"
               LOOKUP_FAILED_COUNT=$((LOOKUP_FAILED_COUNT + 1))
-              continue
-            fi
-            if [ "$PR_STATE" != "open" ]; then
+            elif [ "$PR_STATE" != "open" ]; then
               IS_STALE=true
               REASON="PR #$PR_NUMBER is $PR_STATE"
             fi
@@ -331,7 +330,7 @@ runs:
 
         echo "Found $STALE_COUNT stale environment(s)"
         if [ "$LOOKUP_FAILED_COUNT" -gt 0 ]; then
-          echo "Left $LOOKUP_FAILED_COUNT deployment(s) in place after a failed PR lookup: $LOOKUP_FAILED"
+          echo "Could not read the PR state of $LOOKUP_FAILED_COUNT deployment(s): $LOOKUP_FAILED"
         fi
         {
           echo "stale-count=$STALE_COUNT"
@@ -578,7 +577,7 @@ runs:
         STATUS=0
 
         if [ "${LOOKUP_FAILED_COUNT:-0}" -gt 0 ]; then
-          echo "::error::Could not read the PR state of: $LOOKUP_FAILED_ENVS (left in place)"
+          echo "::error::Could not read the PR state of: $LOOKUP_FAILED_ENVS"
           STATUS=1
         fi
         if [ "${FAILED_COUNT:-0}" -gt 0 ]; then

@@ -991,7 +991,7 @@ jobs:
           CONDITION=$(yq eval '.runs.steps[] | select(.id == "delete-pr-comment") | .if' cleanup/action.yml)
           echo "$CONDITION"
           for EVENT in 'pull_request' 'pull_request_target'; do
-            echo "$CONDITION" | grep -qF "github.event_name == '$EVENT'" || {
+            grep -qF "github.event_name == '$EVENT'" <<< "$CONDITION" || {
               echo "::error::the delete-pr-comment condition does not cover $EVENT"
               exit 1
             }

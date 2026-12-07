@@ -1188,6 +1188,40 @@ jobs:
             grep -qF "$CALL" "$GH_STUB_LOG" || { echo "::error::missing call: $CALL"; exit 1; }
           done
 
+      - name: The same package named in container-name and container-names
+        run: |
+          {
+            printf 'ZAD_STUB_LIST=[%s]\n' '{"deployment":"pr-1","last_synced_at":"2026-01-01T00:00:00Z"}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-duplicate-package.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-duplicate-package.log"
+          } >> "$GITHUB_ENV"
+
+      - name: The union still deletes app's version once
+        id: duplicate-package
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+          container-names: "app app-worker"
+
+      - name: A package named twice is not deleted twice
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          # container-name and container-names both naming 'app' must not cost it two DELETE calls.
+          CALLS=$(grep -cF 'orgs/testorg/packages/container/app/versions/111 -X DELETE' "$GH_STUB_LOG")
+          [ "$CALLS" = "1" ] || { echo "::error::expected 1 DELETE call for app/111, got $CALLS"; exit 1; }
+          grep -qF 'orgs/testorg/packages/container/app-worker/versions/222 -X DELETE' "$GH_STUB_LOG" || {
+            echo "::error::missing call for app-worker/222"
+            exit 1
+          }
+
       - name: The ZAD delete fails
         run: |
           {

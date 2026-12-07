@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Internal
 - CI: the ShellCheck job covers `scheduled-cleanup/action.yml`, checks every step's script as one file instead of cutting it into single lines, and fails on a finding. The loop ran in a pipeline's subshell, where its exit code was dropped, so no finding could go red
-- Smoke tests: a `scheduled-cleanup` job for both discovery sources, a failed listing, a failed PR lookup, two container packages, a failed ZAD delete, `fail-on-error` and the age check on `last_synced_at`; the `gh` stub answers pull requests and container versions, and the `zad` stub answers `deployment list`
+- Smoke tests: a `scheduled-cleanup` job for both discovery sources, a failed listing, a failed PR lookup, two container packages, the same package named in `container-name` and `container-names`, a failed ZAD delete, `fail-on-error` and the age check on `last_synced_at`; the `gh` stub answers pull requests and container versions, and the `zad` stub answers `deployment list`
 
 ## [4.4.1] - 2026-11-10
 

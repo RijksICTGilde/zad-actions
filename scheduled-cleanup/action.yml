@@ -302,11 +302,15 @@ runs:
           fi
 
           # Check age if max-age-days is set
-          if [ "$MAX_AGE_DAYS" -gt 0 ] && [ -n "$UPDATED_AT" ] && [ "$IS_STALE" = "false" ]; then
-            # Parse ISO 8601 date; date -d works on Linux (GitHub Actions runners)
-            ENV_EPOCH=$(date -d "$UPDATED_AT" +%s 2>/dev/null || echo "")
+          if [ "$MAX_AGE_DAYS" -gt 0 ] && [ "$IS_STALE" = "false" ]; then
+            # Parse ISO 8601 date; date -d works on Linux (GitHub Actions runners).
+            # A missing timestamp takes the same branch as an unparsable one: a warning, no age check.
+            ENV_EPOCH=""
+            if [ -n "$UPDATED_AT" ]; then
+              ENV_EPOCH=$(date -d "$UPDATED_AT" +%s 2>/dev/null || echo "")
+            fi
             if [ -z "$ENV_EPOCH" ]; then
-              echo "::warning::Could not parse date '$UPDATED_AT' for environment '$ENV_NAME', skipping age check"
+              echo "::warning::No usable timestamp ('$UPDATED_AT') for environment '$ENV_NAME', skipping age check"
             else
               NOW_EPOCH=$(date +%s)
               AGE_DAYS=$(( (NOW_EPOCH - ENV_EPOCH) / 86400 ))

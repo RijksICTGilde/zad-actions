@@ -36,8 +36,8 @@ jobs:
         run: |
           EXIT_CODE=0
 
-          # Originally cut scripts into single lines, losing exit codes in a subshell.
-          # SC2153 ignored: env vars are invisible to shellcheck.
+          # Each step's script is checked as one file, in this shell, so a finding goes red.
+          # SC2153 ignored: the variables come from the step's env: block, invisible to shellcheck.
           for action_file in deploy/action.yml cleanup/action.yml scheduled-cleanup/action.yml; do
             echo "Checking $action_file..."
 

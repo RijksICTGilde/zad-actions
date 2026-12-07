@@ -210,7 +210,7 @@ Check cleanup results and take action:
 2. **Delete GitHub Deployments** (optional): Marks all deployments for the environment as inactive, then deletes them
 3. **Delete GitHub Environment** (optional): Deletes the GitHub environment — skipped when step 1 failed, because the environment is the handle `scheduled-cleanup` uses to find and retry the leftover deployment
 4. **Delete Container Image** (optional): Finds and deletes the container version with the specified tag — skipped when step 1 failed, because a live deployment may still use the image
-5. **Delete PR Comment** (optional): Removes the deploy comment from the PR. Runs on a `pull_request` event and on a `pull_request_target` event, because GitHub sends no `pull_request` event for a PR with a merge conflict, so closing a stale branch only ever produces the `pull_request_target` run
+5. **Delete PR Comment** (optional): Removes the deploy comment from the PR. Runs on `pull_request` and `pull_request_target` events; GitHub sends no `pull_request` event for PRs with merge conflicts
 
 Each step runs independently and won't fail the action if it fails (cleanup is best-effort). Check the outputs to see what was actually deleted.
 

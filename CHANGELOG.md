@@ -8,16 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `scheduled-cleanup`: input `source` (default `github-environments`, the current behaviour). With `source: zad` the stale deployments come from `zad deployment list` instead of the repository's GitHub environments, and `environment-pattern` and `pr-number-pattern` apply to the deployment name. A project that does not create a GitHub environment per preview had nothing for this action to discover, so the leftover ZAD deployments stayed there forever; the README recommends `zad`, and a next major will make it the default
-- `scheduled-cleanup`: input `container-names`, one or more package names separated by whitespace or newlines, next to the single `container-name` (both together are the union). Each stale PR loses the version tagged `pr-<number>` of every package, so a project with an app and a worker image no longer leaves one of the two behind
-- `scheduled-cleanup`: input `fail-on-error` (default `false`). With `true` the action exits non-zero when a PR state could not be read or a cleanup failed, after cleaning up everything that could be cleaned up, with an error annotation naming the deployments
-- `scheduled-cleanup`: outputs `failed-count` (stale but not fully cleaned up) and `lookup-failed-count` (left in place because the PR state could not be read)
-- `cleanup`: output `zad-delete-reason`, `not_found` or `error`. `zad-deleted` was `false` for both a deployment that was already gone and a delete that failed, so a workflow could not tell a clean end state from a failure
+- `scheduled-cleanup`: input `source` (default `github-environments`). With `source: zad`, deployments come from `zad deployment list` instead of GitHub environments; `environment-pattern` and `pr-number-pattern` apply to the deployment name
+- `scheduled-cleanup`: input `container-names` (one or more package names separated by whitespace or newlines); combined with `container-name`, allows cleanup of multiple images per PR
+- `scheduled-cleanup`: input `fail-on-error` (default `false`); exits non-zero when a PR state could not be read or a cleanup failed, after cleaning up everything that could be cleaned up
+- `scheduled-cleanup`: outputs `failed-count` (stale but not fully cleaned up) and `lookup-failed-count` (left in place because a PR state lookup failed)
+- `cleanup`: output `zad-delete-reason` (`not_found` or `error`); distinguishes a clean end state from a delete failure when `zad-deleted` is `false`
 
 ### Fixed
-- `scheduled-cleanup`: a PR lookup that fails no longer counts as a closed PR. The state was read as `unknown` on any error and anything other than `open` made the deployment stale, so a GitHub API outage or a rate limit deleted the preview of an open PR. Only a lookup that succeeded and reports a state other than `open` does that now; every other outcome leaves the deployment in place, warns, and counts in `lookup-failed-count`
+- `scheduled-cleanup`: a PR lookup that fails no longer marks a deployment as stale; only a successful lookup with state other than `open` triggers cleanup; failures warn and count in `lookup-failed-count`
 - `scheduled-cleanup`: a deployment listing that cannot be read fails the action instead of reading as "nothing to do"
-- `cleanup`: the deploy comment is also deleted on a `pull_request_target` event. The bot check accepted that event but the comment delete asked for `pull_request`, and GitHub sends no `pull_request` event for a PR with a merge conflict, so closing a stale branch left the preview comment behind
+- `cleanup`: the deploy comment is also deleted on `pull_request_target` events (not just `pull_request`); GitHub sends no `pull_request` event for PRs with merge conflicts
 
 ### Internal
 - CI: the ShellCheck job covers `scheduled-cleanup/action.yml`, checks every step's script as one file instead of cutting it into single lines, and fails on a finding. The loop ran in a pipeline's subshell, where its exit code was dropped, so no finding could go red

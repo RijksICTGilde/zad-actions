@@ -2,7 +2,7 @@
 
 Automatically finds and cleans up ZAD deployments for closed or merged PRs. Intended to run on a schedule (e.g., weekly) to catch environments that were missed by the normal PR-close cleanup.
 
-It finds those deployments in one of two places, set with `source`: the repository's GitHub environments (the default) or the ZAD project itself. For projects that do not create a GitHub environment per preview, `source: zad` is the one that finds anything, and it is the recommended choice; the default stays `github-environments` so existing workflows keep behaving as they did.
+It finds those deployments in one of two places, set with `source`: the repository's GitHub environments (the default) or the ZAD project itself. For projects that do not create a GitHub environment per preview, use `source: zad` to discover deployments; the default stays `github-environments` so existing workflows behave as before.
 
 ## Inputs
 

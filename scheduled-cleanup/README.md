@@ -38,7 +38,7 @@ It finds those deployments in one of two places, set with `source`: the reposito
 | `cleaned-count` | Number of environments successfully cleaned (always `0` when skipped or no stale envs) |
 | `stale-environments` | JSON array of stale environment names |
 | `failed-count` | Number of stale deployments that were found but not fully cleaned up (always `0` when skipped or no stale envs) |
-| `lookup-failed-count` | Number of deployments left in place because their PR state could not be read |
+| `lookup-failed-count` | Number of deployments whose PR state could not be read (a failed lookup is no proof that the PR is closed, so only the age check can still mark them stale) |
 
 ## Example Usage
 

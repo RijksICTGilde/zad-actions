@@ -470,9 +470,9 @@ runs:
           fi
 
           # 3. Delete GitHub environment (subshell to avoid leaking admin token on failure).
-          # Keep it while the ZAD deployment still exists: the environments listing is
-          # the only discovery mechanism, so deleting the environment first would
-          # orphan the deployment forever.
+          # Keep it while the ZAD deployment still exists: with source github-environments
+          # the listing is the only discovery mechanism, so deleting the environment first
+          # would orphan the deployment forever.
           if [ "$DELETE_GITHUB_ENV" = "true" ] && [ -n "$GH_ADMIN_TOKEN" ]; then
             if [ "$DELETE_RESULT" != "true" ] && [ "$DELETE_REASON" != "not_found" ]; then
               echo "Keeping GitHub environment '$ENV_NAME': the ZAD deployment could not be deleted (retried next run)"

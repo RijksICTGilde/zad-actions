@@ -1289,6 +1289,58 @@ jobs:
           }
           grep -q 'deployment delete pr-3 ' "$ZAD_STUB_LOG" || { echo "::error::pr-3 was not deleted"; exit 1; }
 
+      - name: Three ZAD deployments for the age check
+        run: |
+          {
+            echo 'GH_STUB_ENVIRONMENTS='
+            printf 'ZAD_STUB_LIST=[%s,%s,%s]\n' \
+              '{"deployment":"pr-2","last_synced_at":"2026-01-01T00:00:00Z"}' \
+              '{"deployment":"pr-6"}' \
+              '{"deployment":"pr-7","last_synced_at":"2026-01-01T00:00:00Z"}'
+            echo 'GH_STUB_PULL_2={"state":"open"}'
+            echo 'GH_STUB_PULL_2_STATUS=200 OK'
+            echo 'GH_STUB_PULL_6={"state":"open"}'
+            echo 'GH_STUB_PULL_6_STATUS=200 OK'
+            echo 'GH_STUB_PULL_7_STATUS=500 Internal Server Error'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-max-age.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-max-age.log"
+          } >> "$GITHUB_ENV"
+
+      - name: max-age-days reads last_synced_at
+        id: max-age
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          max-age-days: '1'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+
+      - name: An old deployment is stale whatever the PR state is, one without a timestamp is not
+        env:
+          STALE: ${{ steps.max-age.outputs.stale-environments }}
+          LOOKUP_FAILED: ${{ steps.max-age.outputs.lookup-failed-count }}
+        run: |
+          echo "--- zad calls ---"; cat "$ZAD_STUB_LOG"
+
+          # pr-2: open PR, old timestamp. The age check is the only thing that can mark
+          # it stale, so a misread last_synced_at leaves this list empty.
+          # pr-7: the same, with a PR state that cannot be read.
+          [ "$STALE" = '["pr-2","pr-7"]' ] || {
+            echo "::error::expected [\"pr-2\",\"pr-7\"], got '$STALE'"
+            exit 1
+          }
+          [ "$LOOKUP_FAILED" = "1" ] || { echo "::error::expected lookup-failed-count=1, got '$LOOKUP_FAILED'"; exit 1; }
+          for NAME in pr-2 pr-7; do
+            grep -q "deployment delete $NAME " "$ZAD_STUB_LOG" || { echo "::error::$NAME was not deleted"; exit 1; }
+          done
+          # pr-6 carries no timestamp: a warning and no age check, so it stays.
+          if grep -q 'deployment delete pr-6 ' "$ZAD_STUB_LOG"; then
+            echo "::error::pr-6 has no timestamp and must not be aged out"
+            exit 1
+          fi
+
   zad-common:
     name: zad-common
     runs-on: ubuntu-latest

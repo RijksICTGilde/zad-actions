@@ -36,12 +36,8 @@ jobs:
         run: |
           EXIT_CODE=0
 
-          # Each step's script is checked as one file, and the loop runs in this shell:
-          # a `yq | while read` pipeline cut every script into single-line files and
-          # dropped the exit code in its subshell, so no finding could ever go red.
-          #
-          # SC2153 is off because the variables come from the step's `env:` block,
-          # which shellcheck cannot see; it reads them as misspelled locals.
+          # Originally cut scripts into single lines, losing exit codes in a subshell.
+          # SC2153 ignored: env vars are invisible to shellcheck.
           for action_file in deploy/action.yml cleanup/action.yml scheduled-cleanup/action.yml; do
             echo "Checking $action_file..."
 

@@ -133,7 +133,7 @@ If your environments use a different naming convention (e.g., `preview-123`):
 
 ## How It Works
 
-1. **Scan**: Lists the candidates. With `source: github-environments` the repository's environments (paginated); with `source: zad` the project's ZAD deployments, with `last_synced_at` as the timestamp for the age check. A listing that cannot be read fails the action instead of reading as "nothing to do"
+1. **Scan**: Lists candidates: GitHub environments or ZAD deployments (per source). A failed listing fails the action instead of reading as "nothing to do"
 2. **Filter**: Matches the environment or deployment name against `environment-pattern`
 3. **Check**: For each match, extracts the PR number and checks if the PR is still open
 4. **Age check**: If `max-age-days` is set, also marks environments older than N days as stale, whatever the PR state was, including a state that could not be read
@@ -147,9 +147,9 @@ An environment counts toward `cleaned-count` only when every step for it succeed
 
 ## A PR State That Cannot Be Read
 
-The PR state alone only marks a deployment stale when the lookup succeeded and the PR is not open. Any other outcome (network error, 404, 5xx, unreadable JSON) is no proof that the PR is closed, so that criterion does not fire: the lookup is reported as a warning and counted in `lookup-failed-count`. The age check still runs, so with `max-age-days` set a deployment whose PR state stays unreadable is cleaned up once it is old enough. The remaining stale deployments are cleaned up as usual.
+A failed PR lookup is no proof the PR is closed, so the deployment is not marked stale by that criterion. The lookup is reported as a warning and counted in `lookup-failed-count`. The age check still fires, so a deployment without a readable PR state is cleaned up when old enough.
 
-With `fail-on-error: true` the action exits non-zero when `lookup-failed-count` or `failed-count` is above zero, with an error annotation naming the deployments. It does so after the cleanup, so a lookup failure never holds up the deployments that could be cleaned up.
+With `fail-on-error: true`, the action exits non-zero if `lookup-failed-count` or `failed-count` is above zero (after cleaning up what could be cleaned).
 
 ## Failed ZAD Deletes
 

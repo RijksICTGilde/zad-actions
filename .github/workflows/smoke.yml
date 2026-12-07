@@ -984,9 +984,7 @@ jobs:
           [ "$REASON" = "not_found" ] || { echo "::error::expected zad-delete-reason=not_found, got '$REASON'"; exit 1; }
 
       - name: The comment delete must also run on pull_request_target
-        # A pull_request_target event cannot be faked in a workflow, so the condition
-        # itself is the assertion. GitHub sends no pull_request event for a PR with a
-        # merge conflict, so closing a stale branch only ever produces the target run.
+        # GitHub sends no pull_request event for PRs with merge conflicts; we verify the condition covers both.
         run: |
           CONDITION=$(yq eval '.runs.steps[] | select(.id == "delete-pr-comment") | .if' cleanup/action.yml)
           echo "$CONDITION"

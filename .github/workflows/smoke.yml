@@ -952,6 +952,7 @@ jobs:
             exit 1
           fi
           grep -q 'environments/pr123 ' "$GH_STUB_LOG" || { echo "::error::no delete for the plain environment name"; exit 1; }
+
       - name: The deployment was already gone
         run: |
           {
@@ -1287,6 +1288,7 @@ jobs:
             exit 1
           }
           grep -q 'deployment delete pr-3 ' "$ZAD_STUB_LOG" || { echo "::error::pr-3 was not deleted"; exit 1; }
+
   zad-common:
     name: zad-common
     runs-on: ubuntu-latest

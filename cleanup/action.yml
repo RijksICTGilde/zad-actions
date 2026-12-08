@@ -95,6 +95,12 @@ outputs:
       Whether this run deleted the ZAD deployment. False when the deployment was
       already gone, which is a clean end state rather than a failure.
     value: ${{ steps.delete-zad.outputs.deleted }}
+  zad-delete-reason:
+    description: >-
+      Why the ZAD deployment was not deleted (not_found or error); empty when it was
+      deleted. With zad-deleted false and this not_found the deployment is gone, which
+      is a clean end state; error means the delete itself failed
+    value: ${{ steps.delete-zad.outputs.reason }}
   github-env-deleted:
     description: 'Whether the GitHub environment was deleted'
     value: ${{ steps.delete-github-env.outputs.deleted }}
@@ -470,7 +476,9 @@ runs:
 
     - name: Delete PR Comment
       id: delete-pr-comment
-      if: steps.bot-check.outputs.skipped != 'true' && inputs.delete-pr-comment == 'true' && github.event_name == 'pull_request'
+      if: >-
+        steps.bot-check.outputs.skipped != 'true' && inputs.delete-pr-comment == 'true'
+        && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}

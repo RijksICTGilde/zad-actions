@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `scheduled-cleanup`: input `source` (default `github-environments`). With `source: zad`, deployments come from `zad deployment list` instead of GitHub environments; `environment-pattern` and `pr-number-pattern` apply to the deployment name
+- `scheduled-cleanup`: input `container-names` (one or more package names separated by whitespace or newlines); combined with `container-name`, allows cleanup of multiple images per PR
+- `scheduled-cleanup`: input `fail-on-error` (default `false`); exits non-zero when a PR state could not be read or a cleanup failed, after cleaning up everything that could be cleaned up
+- `scheduled-cleanup`: outputs `failed-count` (stale but not fully cleaned up) and `lookup-failed-count` (the PR state could not be read)
+- `cleanup`: output `zad-delete-reason` (`not_found` or `error`); distinguishes a clean end state from a delete failure when `zad-deleted` is `false`
+
+### Fixed
+- `scheduled-cleanup`: a PR lookup that fails no longer marks a deployment as stale; only a successful lookup with state other than `open` triggers cleanup on PR state. A failure warns and counts in `lookup-failed-count`, and leaves the deployment to the age check, which still applies whatever the PR state was
+- `scheduled-cleanup`: a deployment listing that cannot be read fails the action instead of reading as "nothing to do"
+- `cleanup`: the deploy comment is also deleted on `pull_request_target` events (not just `pull_request`); GitHub sends no `pull_request` event for PRs with merge conflicts
+
+### Internal
+- CI: the ShellCheck job covers `scheduled-cleanup/action.yml`, checks every step's script as one file instead of cutting it into single lines, and fails on a finding. The loop ran in a pipeline's subshell, where its exit code was dropped, so no finding could go red
+- Smoke tests: a `scheduled-cleanup` job for both discovery sources, a failed listing, a failed PR lookup, two container packages, the same package named in `container-name` and `container-names`, a failed ZAD delete, `fail-on-error` and the age check on `last_synced_at`; the `gh` stub answers pull requests and container versions, and the `zad` stub answers `deployment list`
+
 ## [4.4.1] - 2026-11-10
 
 ### Fixed

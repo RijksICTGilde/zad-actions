@@ -30,6 +30,7 @@ set -- "${ARGS[@]:-}"
 [ -n "${ZAD_STUB_CREATE:-}" ] || ZAD_STUB_CREATE='{"status":"ok"}'
 [ -n "${ZAD_STUB_URLS:-}" ]   || ZAD_STUB_URLS='{}'
 [ -n "${ZAD_STUB_DELETE:-}" ] || ZAD_STUB_DELETE='{"deleted":true}'
+[ -n "${ZAD_STUB_LIST:-}" ]   || ZAD_STUB_LIST='[]'
 [ -n "${ZAD_STUB_PENDING:-}" ] || ZAD_STUB_PENDING='{"count":0}'
 
 # Successive `task wait` calls answer differently, or a hand-over chain cannot be tested.
@@ -95,7 +96,13 @@ case "${1:-}${2:+ $2}" in
     fi
     ;;
   "deployment delete")
-    pretty "$ZAD_STUB_DELETE" ;;
+    # ZAD_STUB_DELETE_EXIT fails the delete on its own, so a case can fail one
+    # subcommand without failing the listing in the same job.
+    pretty "$ZAD_STUB_DELETE"
+    exit "${ZAD_STUB_DELETE_EXIT:-${ZAD_STUB_EXIT:-0}}" ;;
+  "deployment list")
+    pretty "$ZAD_STUB_LIST"
+    exit "${ZAD_STUB_LIST_EXIT:-0}" ;;
   "task wait")
     N=$(next_task_call)
     # The one answer `pretty` refuses to produce: zero exit, invalid JSON, like a CLI that

@@ -6,7 +6,7 @@ GitHub Actions for deploying to ZAD (Zelfservice voor Applicatie Deployment) at 
 
 - `deploy/` — Deploy a container image to ZAD
 - `cleanup/` — Remove a ZAD deployment and GitHub resources
-- `scheduled-cleanup/` — Periodically find and clean up stale PR environments
+- `scheduled-cleanup/` — Periodically find and clean up stale PR environments, discovered either in ZAD itself or in the GitHub environments (`source`)
 
 ## Tech Stack
 

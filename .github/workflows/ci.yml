@@ -34,34 +34,30 @@ jobs:
 
       - name: Extract and lint bash scripts from action.yml files
         run: |
-          set -e
           EXIT_CODE=0
 
-          for action_file in deploy/action.yml cleanup/action.yml; do
+          # Each step's script is checked as one file, in this shell, so a finding goes red.
+          # SC2153 ignored: the variables come from the step's env: block, invisible to shellcheck.
+          for action_file in deploy/action.yml cleanup/action.yml scheduled-cleanup/action.yml; do
             echo "Checking $action_file..."
 
-            # Extract all bash run blocks from the action file
-            # Using yq to parse YAML and extract run scripts
-            SCRIPTS=$(yq eval '.runs.steps[].run // empty' "$action_file" 2>/dev/null || echo "")
+            STEP_COUNT=$(yq eval '.runs.steps | length' "$action_file")
+            for STEP_NUM in $(seq 0 $((STEP_COUNT - 1))); do
+              SCRIPT=$(yq eval ".runs.steps[$STEP_NUM].run // \"\"" "$action_file")
+              [ -n "$SCRIPT" ] || continue
 
-            if [ -n "$SCRIPTS" ]; then
-              # Create temp file for each script block
-              STEP_NUM=0
-              echo "$SCRIPTS" | while IFS= read -r script; do
-                if [ -n "$script" ]; then
-                  STEP_NUM=$((STEP_NUM + 1))
-                  TEMP_FILE=$(mktemp)
-                  echo "#!/bin/bash" > "$TEMP_FILE"
-                  echo "$script" >> "$TEMP_FILE"
+              TEMP_FILE="$RUNNER_TEMP/step-$STEP_NUM.sh"
+              {
+                echo "#!/bin/bash"
+                printf '%s\n' "$SCRIPT"
+              } > "$TEMP_FILE"
 
-                  echo "  Checking step $STEP_NUM..."
-                  if ! shellcheck -x -s bash "$TEMP_FILE" 2>&1; then
-                    EXIT_CODE=1
-                  fi
-                  rm -f "$TEMP_FILE"
-                fi
-              done
-            fi
+              echo "  Checking step $STEP_NUM: $(yq eval ".runs.steps[$STEP_NUM].name" "$action_file")..."
+              if ! (cd "$(dirname "$action_file")" && shellcheck -x -e SC2153 -s bash "$TEMP_FILE"); then
+                EXIT_CODE=1
+              fi
+              rm -f "$TEMP_FILE"
+            done
           done
 
           exit $EXIT_CODE

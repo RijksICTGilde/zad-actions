@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-08
+
 ### Added
 - `scheduled-cleanup`: input `source` (default `github-environments`). With `source: zad`, deployments come from `zad deployment list` instead of GitHub environments; `environment-pattern` and `pr-number-pattern` apply to the deployment name
 - `scheduled-cleanup`: input `container-names` (one or more package names separated by whitespace or newlines); combined with `container-name`, allows cleanup of multiple images per PR

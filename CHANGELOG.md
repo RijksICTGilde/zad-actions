@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.5.1] - 2026-12-14
+
 ### Added
 - `cleanup` and `scheduled-cleanup`: a `*` in a container tag is a wildcard that matches any run of characters, and several patterns separated by whitespace are allowed. A pattern matches a whole tag and every other character is literal, so `pr-1 pr-1-*` reaches `pr-1` and `pr-1-20261201-abc` but not `pr-10`, `xpr-1-abc` or `main`, and `v1.2*` reaches `v1.2.3` but not `v1x2`. A Docker tag cannot contain a `*`, so no existing input changes meaning. A package is never deleted as a whole under a pattern: when GHCR refuses to delete the last tagged version, that version is left behind with a warning
 - `cleanup`: input `pr-number` (default the event's pull request) for the default tags on events that carry no pull request, such as `workflow_dispatch`. Only a plain number counts. Without a tag and without a PR number the action fails instead of guessing a tag

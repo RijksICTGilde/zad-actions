@@ -983,6 +983,551 @@ jobs:
           [ "$DELETED" = "false" ] || { echo "::error::expected zad-deleted=false, got '$DELETED'"; exit 1; }
           [ "$REASON" = "not_found" ] || { echo "::error::expected zad-delete-reason=not_found, got '$REASON'"; exit 1; }
 
+      - name: A PR's builds, next to builds of pr-10 and main
+        run: |
+          {
+            echo 'ZAD_STUB_DELETE='
+            printf 'GH_STUB_VERSIONS_app=[%s,%s,%s,%s,%s,%s]\n' \
+              '{"id":111,"metadata":{"container":{"tags":["pr-1","pr-1-20261201-aaa"]}}}' \
+              '{"id":112,"metadata":{"container":{"tags":["pr-1-20261130-bbb"]}}}' \
+              '{"id":113,"metadata":{"container":{"tags":["pr-10"]}}}' \
+              '{"id":114,"metadata":{"container":{"tags":["pr-10-20261201-ccc"]}}}' \
+              '{"id":115,"metadata":{"container":{"tags":["xpr-1-ddd"]}}}' \
+              '{"id":116,"metadata":{"container":{"tags":["main"]}}}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-default-tags.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Cleanup without a tag deletes every build of the PR
+        id: default-tags
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr1
+          # The event of this smoke run carries its own PR, so the number is passed
+          # explicitly; that the input defaults to the event's PR is asserted below.
+          pr-number: '1'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: Both builds of pr-1 go, and pr-10, xpr-1 and main stay
+        env:
+          DELETED: ${{ steps.default-tags.outputs.container-deleted }}
+          FAILED: ${{ steps.default-tags.outputs.container-failed }}
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          [ "$DELETED" = "true" ] || { echo "::error::expected container-deleted=true, got '$DELETED'"; exit 1; }
+          [ "$FAILED" = "false" ] || { echo "::error::expected container-failed=false, got '$FAILED'"; exit 1; }
+          # 111 carries both pr-1 and a pr-1-* tag: one version, one DELETE.
+          for ID in 111 112; do
+            CALLS=$(grep -cF "orgs/testorg/packages/container/app/versions/$ID -X DELETE" "$GH_STUB_LOG")
+            [ "$CALLS" = "1" ] || { echo "::error::expected 1 DELETE call for app/$ID, got $CALLS"; exit 1; }
+          done
+          for ID in 113 114 115 116; do
+            if grep -qF "orgs/testorg/packages/container/app/versions/$ID -X DELETE" "$GH_STUB_LOG"; then
+              echo "::error::app/$ID does not belong to pr-1 and must not be deleted"
+              exit 1
+            fi
+          done
+          # Without --paginate only the 30 newest versions come back, which leaves the
+          # images of a PR that stood open behind a wall of main builds.
+          grep -qF 'orgs/testorg/packages/container/app/versions?per_page=100 --paginate' "$GH_STUB_LOG" || {
+            echo "::error::the versions listing was not paginated"
+            exit 1
+          }
+
+      - name: The default comes from the event's pull request
+        run: |
+          # The expected text is assembled here: written out in full it would be an
+          # expression GitHub substitutes before this script runs.
+          EXPECTED='github.event.pull_request.number'
+          DEFAULT=$(yq eval '.inputs.pr-number.default' cleanup/action.yml)
+          echo "$DEFAULT"
+          grep -qF "$EXPECTED" <<< "$DEFAULT" || {
+            echo "::error::pr-number does not default to the event's pull request, got '$DEFAULT'"
+            exit 1
+          }
+
+      - name: A deployment with its own tag pattern
+        run: |
+          {
+            printf 'GH_STUB_VERSIONS_app=[%s,%s,%s,%s]\n' \
+              '{"id":211,"metadata":{"container":{"tags":["test-abc-1"]}}}' \
+              '{"id":212,"metadata":{"container":{"tags":["test-abc-2"]}}}' \
+              '{"id":213,"metadata":{"container":{"tags":["test-abcd-1"]}}}' \
+              '{"id":214,"metadata":{"container":{"tags":["test-abc"]}}}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-own-pattern.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Cleanup with a wildcard tag
+        id: own-pattern
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: test-abc
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+          container-tag: 'test-abc-*'
+
+      - name: The wildcard matches whole tags only
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          for ID in 211 212; do
+            grep -qF "orgs/testorg/packages/container/app/versions/$ID -X DELETE" "$GH_STUB_LOG" || {
+              echo "::error::app/$ID matches test-abc-* and was not deleted"
+              exit 1
+            }
+          done
+          # 'test-abcd-1' is not 'test-abc-<something>', and 'test-abc' is not either:
+          # a pattern matches the whole tag, so the '-' is part of it.
+          for ID in 213 214; do
+            if grep -qF "orgs/testorg/packages/container/app/versions/$ID -X DELETE" "$GH_STUB_LOG"; then
+              echo "::error::app/$ID does not match test-abc-* and must not be deleted"
+              exit 1
+            fi
+          done
+
+      - name: A tag with a dot in it
+        run: |
+          {
+            printf 'GH_STUB_VERSIONS_app=[%s,%s]\n' \
+              '{"id":311,"metadata":{"container":{"tags":["v1.2.3"]}}}' \
+              '{"id":312,"metadata":{"container":{"tags":["v1x2"]}}}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-dot-pattern.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Cleanup with a tag that holds a dot
+        id: dot-pattern
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: release
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+          container-tag: 'v1.2*'
+
+      - name: A dot is a dot, not any character
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          grep -qF 'orgs/testorg/packages/container/app/versions/311 -X DELETE' "$GH_STUB_LOG" || {
+            echo "::error::v1.2.3 matches v1.2* and was not deleted"
+            exit 1
+          }
+          if grep -qF 'orgs/testorg/packages/container/app/versions/312 -X DELETE' "$GH_STUB_LOG"; then
+            echo "::error::v1x2 only matches if the dot is read as a regex wildcard"
+            exit 1
+          fi
+
+      - name: An exact tag, with the PR's other builds in the package
+        run: |
+          {
+            printf 'GH_STUB_VERSIONS_app=[%s,%s]\n' \
+              '{"id":111,"metadata":{"container":{"tags":["pr-1"]}}}' \
+              '{"id":112,"metadata":{"container":{"tags":["pr-1-20261130-bbb"]}}}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-exact-tag.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Cleanup with one exact tag
+        id: exact-tag
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr1
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+          container-tag: 'pr-1'
+
+      - name: A tag without a wildcard still matches only itself
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          grep -qF 'orgs/testorg/packages/container/app/versions/111 -X DELETE' "$GH_STUB_LOG" || {
+            echo "::error::the version tagged pr-1 was not deleted"
+            exit 1
+          }
+          if grep -qF 'orgs/testorg/packages/container/app/versions/112 -X DELETE' "$GH_STUB_LOG"; then
+            echo "::error::pr-1 must not reach pr-1-20261130-bbb"
+            exit 1
+          fi
+
+      - name: A tag with characters a pattern cannot use
+        run: echo "GH_STUB_LOG=$RUNNER_TEMP/gh-bad-tag.log" >> "$GITHUB_ENV"
+
+      - name: Cleanup with an invalid tag
+        id: bad-tag
+        continue-on-error: true
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr1
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+          container-tag: 'pr-1`id`'
+
+      - name: A tag cannot forge a workflow command
+        run: |
+          [ "${{ steps.bad-tag.outcome }}" = "failure" ] || {
+            echo "::error::expected the action to fail, got '${{ steps.bad-tag.outcome }}'"
+            exit 1
+          }
+          if [ -f "$GH_STUB_LOG" ] && grep -q 'X DELETE' "$GH_STUB_LOG"; then
+            echo "::error::nothing may be deleted for a tag with invalid characters"
+            cat "$GH_STUB_LOG"
+            exit 1
+          fi
+
+      - name: Neither a tag nor a PR number
+        run: echo "GH_STUB_LOG=$RUNNER_TEMP/gh-no-tag.log" >> "$GITHUB_ENV"
+
+      - name: Cleanup without anything to build a tag from
+        id: no-tag
+        continue-on-error: true
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: manual
+          pr-number: ''
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: Guessing a tag is worse than failing
+        run: |
+          [ "${{ steps.no-tag.outcome }}" = "failure" ] || {
+            echo "::error::expected the action to fail, got '${{ steps.no-tag.outcome }}'"
+            exit 1
+          }
+          if [ -f "$GH_STUB_LOG" ] && grep -q 'X DELETE' "$GH_STUB_LOG"; then
+            echo "::error::nothing may be deleted without a tag"
+            cat "$GH_STUB_LOG"
+            exit 1
+          fi
+
+      - name: A pr-number that carries a second line
+        run: |
+          {
+            printf 'GH_STUB_VERSIONS_app=[%s,%s]\n' \
+              '{"id":520,"metadata":{"container":{"tags":["pr-1"]}}}' \
+              '{"id":521,"metadata":{"container":{"tags":["main"]}}}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-multiline-pr.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Cleanup with a multi-line pr-number
+        id: multiline-pr
+        continue-on-error: true
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: manual
+          pr-number: "1\n*"
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: The second line becomes no tag pattern of its own
+        run: |
+          [ "${{ steps.multiline-pr.outcome }}" = "failure" ] || {
+            echo "::error::expected the action to fail, got '${{ steps.multiline-pr.outcome }}'"
+            exit 1
+          }
+          if [ -f "$GH_STUB_LOG" ] && grep -q 'X DELETE' "$GH_STUB_LOG"; then
+            echo "::error::a multi-line pr-number may not delete anything"
+            cat "$GH_STUB_LOG"
+            exit 1
+          fi
+
+      - name: Two packages in one call, the second with an invalid tag
+        run: |
+          {
+            printf 'GH_STUB_VERSIONS_app=[%s]\n' \
+              '{"id":511,"metadata":{"container":{"tags":["pr-1"]}}}'
+            printf 'GH_STUB_VERSIONS_other=[%s]\n' \
+              '{"id":512,"metadata":{"container":{"tags":["pr-1"]}}}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-containers.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Cleanup of a containers array with one bad tag
+        id: bad-entry
+        continue-on-error: true
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr1
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          containers: '[{"org":"testorg","name":"app","tag":"pr-1"},
+            {"org":"testorg","name":"other","tag":"pr-1`id`"}]'
+
+      - name: One bad entry leaves the entries before it alone
+        run: |
+          [ "${{ steps.bad-entry.outcome }}" = "failure" ] || {
+            echo "::error::expected the action to fail, got '${{ steps.bad-entry.outcome }}'"
+            exit 1
+          }
+          # Every tag is checked before the first delete, so the valid first entry is
+          # not already gone by the time the second one turns out to be unusable.
+          if [ -f "$GH_STUB_LOG" ] && grep -q 'X DELETE' "$GH_STUB_LOG"; then
+            echo "::error::nothing may be deleted when one entry has an invalid tag"
+            cat "$GH_STUB_LOG"
+            exit 1
+          fi
+
+      - name: The versions listing answers 500
+        run: |
+          {
+            echo 'GH_STUB_VERSIONS_STATUS_app=500 Internal Server Error'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-listing-fails.log"
+          } >> "$GITHUB_ENV"
+
+      - name: A failed listing is reported, not read as "nothing found"
+        id: listing-fails
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr1
+          pr-number: '1'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: container-failed says the image is still there
+        env:
+          FAILED: ${{ steps.listing-fails.outputs.container-failed }}
+          ZAD_DELETED: ${{ steps.listing-fails.outputs.zad-deleted }}
+        run: |
+          [ "$FAILED" = "true" ] || { echo "::error::expected container-failed=true, got '$FAILED'"; exit 1; }
+          # The cleanup itself is best-effort, so the deployment is still gone.
+          [ "$ZAD_DELETED" = "true" ] || { echo "::error::expected zad-deleted=true, got '$ZAD_DELETED'"; exit 1; }
+
+      - name: The same failed listing, now with fail-on-error
+        run: echo "GH_STUB_LOG=$RUNNER_TEMP/gh-listing-fails-strict.log" >> "$GITHUB_ENV"
+
+      - name: fail-on-error turns a failed listing into a failed action
+        id: listing-fails-strict
+        continue-on-error: true
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr1
+          pr-number: '1'
+          fail-on-error: 'true'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: An image that stays behind must go red, after the cleanup
+        env:
+          ZAD_DELETED: ${{ steps.listing-fails-strict.outputs.zad-deleted }}
+        run: |
+          [ "${{ steps.listing-fails-strict.outcome }}" = "failure" ] || {
+            echo "::error::expected the action to fail, got '${{ steps.listing-fails-strict.outcome }}'"
+            exit 1
+          }
+          [ "$ZAD_DELETED" = "true" ] || {
+            echo "::error::the ZAD deployment must be deleted before the action fails, got zad-deleted='$ZAD_DELETED'"
+            exit 1
+          }
+
+      - name: A version delete answers 500
+        run: |
+          {
+            echo 'GH_STUB_VERSIONS_STATUS_app='
+            echo 'GH_STUB_VERSION_DELETE_STATUS=500 Internal Server Error'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-delete-fails.log"
+          } >> "$GITHUB_ENV"
+
+      - name: A failed version delete is reported
+        id: delete-fails
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr1
+          pr-number: '1'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: A warning, and container-failed
+        env:
+          FAILED: ${{ steps.delete-fails.outputs.container-failed }}
+          DELETED: ${{ steps.delete-fails.outputs.container-deleted }}
+        run: |
+          [ "$FAILED" = "true" ] || { echo "::error::expected container-failed=true, got '$FAILED'"; exit 1; }
+          [ "$DELETED" = "false" ] || { echo "::error::expected container-deleted=false, got '$DELETED'"; exit 1; }
+
+      - name: GHCR refuses to delete the last tagged version
+        run: |
+          {
+            echo 'GH_STUB_VERSION_DELETE_STATUS=400 Bad Request'
+            echo 'GH_STUB_VERSION_DELETE_BODY={"message":"You cannot delete the last tagged version of a package."}'
+            printf 'GH_STUB_VERSIONS_app=[%s]\n' \
+              '{"id":111,"metadata":{"container":{"tags":["pr-1"]}}}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-last-tagged.log"
+          } >> "$GITHUB_ENV"
+
+      - name: A pattern never takes the whole package
+        id: last-tagged
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr1
+          pr-number: '1'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: The package survives, and the leftover is reported
+        env:
+          FAILED: ${{ steps.last-tagged.outputs.container-failed }}
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          # Deleting a package cannot be undone, so the package-wide delete is only for
+          # one exact tag, never for a pattern like 'pr-1 pr-1-*'.
+          if grep -qE 'container/app -X DELETE' "$GH_STUB_LOG"; then
+            echo "::error::the whole package was deleted for a tag pattern"
+            exit 1
+          fi
+          [ "$FAILED" = "true" ] || { echo "::error::expected container-failed=true, got '$FAILED'"; exit 1; }
+
+      - name: The same refusal, now for one exact tag
+        run: echo "GH_STUB_LOG=$RUNNER_TEMP/gh-last-tagged-exact.log" >> "$GITHUB_ENV"
+
+      - name: An exact tag may still take the package
+        id: last-tagged-exact
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr1
+          container-tag: 'pr-1'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: GHCR leaves no other way to remove that image
+        env:
+          DELETED: ${{ steps.last-tagged-exact.outputs.container-deleted }}
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          grep -qE 'container/app -X DELETE' "$GH_STUB_LOG" || {
+            echo "::error::the package was not deleted for an exact tag"
+            exit 1
+          }
+          [ "$DELETED" = "true" ] || { echo "::error::expected container-deleted=true, got '$DELETED'"; exit 1; }
+
+      - name: The same refusal, now with a failing package delete
+        run: |
+          {
+            echo 'GH_STUB_PACKAGE_DELETE_STATUS=500 Internal Server Error'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-last-tagged-package-fails.log"
+          } >> "$GITHUB_ENV"
+
+      - name: A failed package delete is reported too
+        id: last-tagged-package-fails
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr1
+          container-tag: 'pr-1'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-pr-comment: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: The version is still the last tagged one
+        env:
+          FAILED: ${{ steps.last-tagged-package-fails.outputs.container-failed }}
+          DELETED: ${{ steps.last-tagged-package-fails.outputs.container-deleted }}
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          [ "$FAILED" = "true" ] || { echo "::error::expected container-failed=true, got '$FAILED'"; exit 1; }
+          [ "$DELETED" = "false" ] || { echo "::error::expected container-deleted=false, got '$DELETED'"; exit 1; }
+
+      - name: Reset the stub for the steps that follow
+        run: |
+          {
+            echo 'GH_STUB_VERSION_DELETE_STATUS='
+            echo 'GH_STUB_VERSION_DELETE_BODY='
+            echo 'GH_STUB_PACKAGE_DELETE_STATUS='
+          } >> "$GITHUB_ENV"
+
       - name: The comment delete must also run on pull_request_target
         # GitHub sends no pull_request event for PRs with merge conflicts; we verify the condition covers both.
         run: |
@@ -1222,10 +1767,267 @@ jobs:
             exit 1
           }
 
+      - name: Every build of pr-1, next to builds of pr-10 and main
+        run: |
+          {
+            printf 'ZAD_STUB_LIST=[%s]\n' '{"deployment":"pr-1","last_synced_at":"2026-01-01T00:00:00Z"}'
+            printf 'GH_STUB_VERSIONS_app=[%s,%s,%s,%s,%s]\n' \
+              '{"id":111,"metadata":{"container":{"tags":["pr-1","pr-1-20261201-aaa"]}}}' \
+              '{"id":112,"metadata":{"container":{"tags":["pr-1-20261130-bbb"]}}}' \
+              '{"id":113,"metadata":{"container":{"tags":["pr-10"]}}}' \
+              '{"id":114,"metadata":{"container":{"tags":["pr-10-20261201-ccc"]}}}' \
+              '{"id":115,"metadata":{"container":{"tags":["main-ddd"]}}}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-all-versions.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-all-versions.log"
+          } >> "$GITHUB_ENV"
+
+      - name: All of the PR's versions are deleted
+        id: all-versions
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: The fixed tag goes too, and pr-10 and main stay
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          # 111 carries both pr-1 and a pr-1-* tag: one version, one DELETE.
+          for ID in 111 112; do
+            CALLS=$(grep -cF "orgs/testorg/packages/container/app/versions/$ID -X DELETE" "$GH_STUB_LOG")
+            [ "$CALLS" = "1" ] || { echo "::error::expected 1 DELETE call for app/$ID, got $CALLS"; exit 1; }
+          done
+          # pr-1 must not reach pr-10, pr-10-* or a main build.
+          for ID in 113 114 115; do
+            if grep -qF "orgs/testorg/packages/container/app/versions/$ID -X DELETE" "$GH_STUB_LOG"; then
+              echo "::error::app/$ID does not belong to pr-1 and must not be deleted"
+              exit 1
+            fi
+          done
+
+      - name: The listing reads every page
+        run: |
+          # Without --paginate only the 30 newest versions come back, which leaves the
+          # images of a PR that stood open behind a wall of main builds.
+          grep -qF 'orgs/testorg/packages/container/app/versions?per_page=100 --paginate' "$GH_STUB_LOG" || {
+            echo "::error::the versions listing was not paginated"
+            exit 1
+          }
+
+      - name: The versions listing answers 500
+        run: |
+          {
+            echo 'GH_STUB_VERSIONS_STATUS_app=500 Internal Server Error'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-listing-fails.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-listing-fails.log"
+          } >> "$GITHUB_ENV"
+
+      - name: A failed versions listing counts as a failure
+        id: listing-fails
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: failed-count reports it, and the deployment is still gone
+        env:
+          FAILED: ${{ steps.listing-fails.outputs.failed-count }}
+          CLEANED: ${{ steps.listing-fails.outputs.cleaned-count }}
+        run: |
+          echo "--- zad calls ---"; cat "$ZAD_STUB_LOG"
+
+          [ "$FAILED" = "1" ] || { echo "::error::expected failed-count=1, got '$FAILED'"; exit 1; }
+          [ "$CLEANED" = "0" ] || { echo "::error::expected cleaned-count=0, got '$CLEANED'"; exit 1; }
+          grep -q 'deployment delete pr-1 ' "$ZAD_STUB_LOG" || {
+            echo "::error::the ZAD deployment must still be deleted"
+            exit 1
+          }
+
+      - name: The same failed listing, now with fail-on-error
+        run: |
+          {
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-listing-fails-strict.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-listing-fails-strict.log"
+          } >> "$GITHUB_ENV"
+
+      - name: fail-on-error turns a failed listing into a failed action
+        id: listing-fails-strict
+        continue-on-error: true
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          fail-on-error: 'true'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: An image that stays behind must go red
+        run: |
+          [ "${{ steps.listing-fails-strict.outcome }}" = "failure" ] || {
+            echo "::error::expected the action to fail, got '${{ steps.listing-fails-strict.outcome }}'"
+            exit 1
+          }
+
+      - name: A version delete answers 500
+        run: |
+          {
+            echo 'GH_STUB_VERSIONS_STATUS_app='
+            echo 'GH_STUB_VERSION_DELETE_STATUS=500 Internal Server Error'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-version-delete-fails.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-version-delete-fails.log"
+          } >> "$GITHUB_ENV"
+
+      - name: A failed version delete counts as a failure
+        id: version-delete-fails
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: failed-count reports the delete, and the deployment is still gone
+        env:
+          FAILED: ${{ steps.version-delete-fails.outputs.failed-count }}
+          CLEANED: ${{ steps.version-delete-fails.outputs.cleaned-count }}
+        run: |
+          echo "--- zad calls ---"; cat "$ZAD_STUB_LOG"
+
+          [ "$FAILED" = "1" ] || { echo "::error::expected failed-count=1, got '$FAILED'"; exit 1; }
+          [ "$CLEANED" = "0" ] || { echo "::error::expected cleaned-count=0, got '$CLEANED'"; exit 1; }
+          grep -q 'deployment delete pr-1 ' "$ZAD_STUB_LOG" || {
+            echo "::error::the ZAD deployment must still be deleted"
+            exit 1
+          }
+
+      - name: The same failed delete, now with fail-on-error
+        run: |
+          {
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-version-delete-fails-strict.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-version-delete-fails-strict.log"
+          } >> "$GITHUB_ENV"
+
+      - name: fail-on-error turns a failed version delete into a failed action
+        id: version-delete-fails-strict
+        continue-on-error: true
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          fail-on-error: 'true'
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+
+      - name: A version that could not be deleted must go red
+        run: |
+          [ "${{ steps.version-delete-fails-strict.outcome }}" = "failure" ] || {
+            echo "::error::expected the action to fail, got '${{ steps.version-delete-fails-strict.outcome }}'"
+            exit 1
+          }
+
+      - name: A project that tags its previews differently
+        run: |
+          {
+            echo 'GH_STUB_VERSION_DELETE_STATUS='
+            printf 'ZAD_STUB_LIST=[%s]\n' '{"deployment":"pr-1","last_synced_at":"2026-01-01T00:00:00Z"}'
+            printf 'GH_STUB_VERSIONS_app=[%s,%s,%s]\n' \
+              '{"id":411,"metadata":{"container":{"tags":["preview-1-20261201-aaa"]}}}' \
+              '{"id":412,"metadata":{"container":{"tags":["preview-10-20261201-bbb"]}}}' \
+              '{"id":413,"metadata":{"container":{"tags":["pr-1"]}}}'
+            echo "GH_STUB_LOG=$RUNNER_TEMP/gh-own-patterns.log"
+            echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-own-patterns.log"
+          } >> "$GITHUB_ENV"
+
+      - name: Cleanup with container-tag-patterns
+        id: own-patterns
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+          container-tag-patterns: 'preview-{pr}-*'
+
+      - name: '{pr} is the PR number, and nothing outside the patterns is touched'
+        env:
+          FAILED: ${{ steps.own-patterns.outputs.failed-count }}
+        run: |
+          echo "--- gh calls ---"; cat "$GH_STUB_LOG"
+
+          [ "$FAILED" = "0" ] || { echo "::error::expected failed-count=0, got '$FAILED'"; exit 1; }
+          grep -qF 'orgs/testorg/packages/container/app/versions/411 -X DELETE' "$GH_STUB_LOG" || {
+            echo "::error::preview-1-20261201-aaa was not deleted"
+            exit 1
+          }
+          # preview-10-* is another PR, and pr-1 is not in the patterns at all.
+          for ID in 412 413; do
+            if grep -qF "orgs/testorg/packages/container/app/versions/$ID -X DELETE" "$GH_STUB_LOG"; then
+              echo "::error::app/$ID does not match preview-1-* and must not be deleted"
+              exit 1
+            fi
+          done
+
+      - name: Patterns with characters a pattern cannot use
+        run: echo "GH_STUB_LOG=$RUNNER_TEMP/gh-bad-patterns.log" >> "$GITHUB_ENV"
+
+      - name: Cleanup with invalid container-tag-patterns
+        id: bad-patterns
+        uses: ./scheduled-cleanup
+        with:
+          api-key: stub
+          project-id: testproject
+          source: zad
+          delete-github-env: 'false'
+          delete-github-deployments: 'false'
+          delete-container: 'true'
+          container-org: testorg
+          container-name: app
+          container-tag-patterns: 'pr-{pr}`id`'
+
+      - name: A pattern cannot forge a workflow command either
+        env:
+          FAILED: ${{ steps.bad-patterns.outputs.failed-count }}
+        run: |
+          [ "$FAILED" = "1" ] || { echo "::error::expected failed-count=1, got '$FAILED'"; exit 1; }
+          if [ -f "$GH_STUB_LOG" ] && grep -q 'X DELETE' "$GH_STUB_LOG"; then
+            echo "::error::nothing may be deleted for a pattern with invalid characters"
+            cat "$GH_STUB_LOG"
+            exit 1
+          fi
+
       - name: The ZAD delete fails
         run: |
           {
             echo 'ZAD_STUB_DELETE_EXIT=1'
+            echo 'GH_STUB_VERSION_DELETE_STATUS='
             echo "GH_STUB_LOG=$RUNNER_TEMP/gh-delete-fails.log"
             echo "ZAD_STUB_LOG=$RUNNER_TEMP/zad-delete-fails.log"
           } >> "$GITHUB_ENV"

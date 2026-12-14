@@ -68,6 +68,12 @@ inputs:
       with more than one image; combined with container-name
     required: false
     default: ''
+  container-tag-patterns:
+    description: >-
+      Tag patterns of the images to delete, separated by whitespace; '{pr}' is the PR
+      number from the deployment name and '*' matches any run of characters
+    required: false
+    default: 'pr-{pr} pr-{pr}-*'
   github-token:
     description: 'GitHub token for API operations (defaults to automatic token)'
     required: false
@@ -377,6 +383,7 @@ runs:
         CONTAINER_ORG: ${{ inputs.container-org }}
         CONTAINER_NAME: ${{ inputs.container-name }}
         CONTAINER_NAMES: ${{ inputs.container-names }}
+        CONTAINER_TAG_PATTERNS: ${{ inputs.container-tag-patterns }}
         GH_TOKEN: ${{ inputs.github-token }}
         GH_ADMIN_TOKEN: ${{ inputs.github-admin-token }}
         GITHUB_REPOSITORY: ${{ github.repository }}
@@ -385,6 +392,8 @@ runs:
       run: |
         # shellcheck source=../scripts/zad-common.sh
         source "$GITHUB_ACTION_PATH/../scripts/zad-common.sh"
+        # shellcheck source=../scripts/container-versions.sh
+        source "$GITHUB_ACTION_PATH/../scripts/container-versions.sh"
 
         # Validate inputs
         validate_input "project-id" "$ZAD_PROJECT_ID"
@@ -427,6 +436,7 @@ runs:
         FAILED=0
         FAILED_ENVS=""
         ADMIN_ACCESS_BROKEN=false
+        IMAGE_LEFTOVER_HINT="A next run will not find it again now the ZAD deployment is gone: remove the image by hand"
 
         if [ "$DRY_RUN" = "true" ]; then
           echo "DRY RUN - no deletions will be performed"
@@ -537,20 +547,23 @@ runs:
             if [ "$DELETE_RESULT" != "true" ] && [ "$DELETE_REASON" != "not_found" ]; then
               echo "Keeping container images for '$ENV_NAME': the ZAD deployment could not be deleted and may still use them (retried next run)"
             else
-              # Use environment name as container tag (common pattern: pr-123)
+              # The patterns default to every build of the PR: the moving pr-<n> and the
+              # fixed pr-<n>-<date>-<time>-<sha> each earlier push left behind.
               PR_NUM=$(echo "$ENV_NAME" | sed "$PR_NUMBER_PATTERN")
-              CONTAINER_TAG="pr-$PR_NUM"
-              for PACKAGE in $CONTAINER_PACKAGES; do
-                VERSIONS=$(gh api "orgs/$CONTAINER_ORG/packages/container/$PACKAGE/versions" 2>/dev/null | \
-                  jq -r --arg tag "$CONTAINER_TAG" '.[] | select(.metadata.container.tags | index($tag)) | .id' 2>/dev/null || echo "")
-                for VERSION_ID in $VERSIONS; do
-                  if gh api "orgs/$CONTAINER_ORG/packages/container/$PACKAGE/versions/$VERSION_ID" -X DELETE 2>/dev/null; then
-                    echo "Container version $VERSION_ID of '$PACKAGE' deleted for tag '$CONTAINER_TAG'"
-                  else
-                    echo "::warning::Failed to delete container version $VERSION_ID of '$PACKAGE'"
+              TAG_PATTERNS=${CONTAINER_TAG_PATTERNS//\{pr\}/$PR_NUM}
+              # Checked before it is logged: the PR number comes out of a sed expression.
+              if ! valid_tag_patterns "$TAG_PATTERNS"; then
+                echo "::warning::Skipping the container images of '$ENV_NAME': the tag patterns contain invalid characters"
+                ENV_SUCCESS=false
+              else
+                for PACKAGE in $CONTAINER_PACKAGES; do
+                  echo "Deleting container versions of '$PACKAGE' matching: $TAG_PATTERNS"
+                  delete_container_versions "$CONTAINER_ORG" "$PACKAGE" "$TAG_PATTERNS" "false" "$IMAGE_LEFTOVER_HINT"
+                  if [ "$CONTAINER_FAILED" = "true" ]; then
+                    ENV_SUCCESS=false
                   fi
                 done
-              done
+              fi
             fi
           fi
 

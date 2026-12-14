@@ -89,14 +89,17 @@ A deployment task is superseded when a newer task covers its deployment scope: t
 
 | Symptom | Diagnosis | Fix |
 |---------|-----------|-----|
-| Can't delete container | Missing permission | The token needs `packages:delete` scope. For org packages, the token user must have admin access to the package |
-| Container not found | Wrong org/name/tag | Verify `container-org`/`container-name`/`container-tag` (or `containers` JSON entries) match exactly. Tag format is typically `pr-<number>` |
+| Can't delete container | Missing permission | The job needs `packages: write`, and the repository needs the `Admin` role on the package (package settings, **Manage Actions access**) |
+| Container not found (`No version of '<package>' matches`) | Wrong org/name, or the images are tagged differently | Verify `container-org`/`container-name` (or `containers` entries). Without a tag the action deletes `pr-<number>` and `pr-<number>-*`; set `container-tag` (`*` is a wildcard) when the images use another scheme |
+| `Error: no container tag given and no pull request number to derive one from` | No tag and an event without a pull request (`workflow_dispatch`) | Set `container-tag`, or pass `pr-number` |
+| `last tagged version of '<package>'; deleting the whole package is not safe for a tag pattern` | GHCR refuses to delete the last tagged version of a package; under a pattern the action never deletes the whole package | Remove the version by hand, or name that one exact tag in `container-tag` |
+| `container-failed` is `true` | A versions listing or a version delete failed, or the case above | Check the warnings; with `fail-on-error: true` the job fails on this |
 | `Error: containers input is not valid JSON` | `containers` value is malformed JSON | Verify JSON syntax. Use YAML multi-line `\|` for readability. Validate with `echo '<json>' \| jq .` |
-| `Error: containers array must contain at least one entry` | Empty array `[]` passed | Provide at least one `{"org": "...", "name": "...", "tag": "..."}` entry |
-| `Error: each container must have non-empty 'org', 'name', and 'tag'` | Missing or empty fields in an array entry | Ensure every object has `org`, `name`, and `tag` keys with non-empty values |
+| `Error: containers array must contain at least one entry` | Empty array `[]` passed | Provide at least one `{"org": "...", "name": "..."}` entry |
+| `Error: each container must have non-empty 'org' and 'name'` | Missing or empty fields in an array entry | Ensure every object has non-empty `org` and `name` keys; `tag` is optional |
 | `Error: container org(s) contain invalid characters` | Org name has characters outside `a-zA-Z0-9._-` | Use only alphanumeric characters, dots, underscores, and hyphens |
 | `Error: container name(s) contain invalid characters` | Container name has characters outside `a-zA-Z0-9._-` | Same character restrictions as org |
-| `Error: container tag(s) contain dangerous characters` | Tag contains quotes, backticks, or backslashes | Remove these characters from the tag |
+| `Error: container tag(s) contain invalid characters` | Tag has characters outside `a-zA-Z0-9._-` and `*` | Use only those characters; separate several patterns with whitespace |
 
 ### PR comment errors
 
@@ -128,9 +131,14 @@ A deployment task is superseded when a newer task covers its deployment scope: t
 
 | Symptom | Diagnosis | Fix |
 |---------|-----------|-----|
-| All environments marked as stale | Date parsing may have failed (check warnings) | Verify `updated_at` field exists on environments |
+| A PR deployment in ZAD is never found | `source` is `github-environments` (the default) and the deployment has no GitHub environment | Set `source: zad` |
+| `Could not list the deployments of ZAD project` / `Could not read the ZAD deployment list` | The ZAD listing failed; the action fails instead of reading this as "nothing to do" | Check `api-key`, its roles and `project-id` |
+| `Could not read the state of PR #<n>` | The PR lookup failed (`lookup-failed-count` > 0); a failed lookup is no proof the PR is closed, so the deployment stays | Check the PR number and `github-token`. Set `max-age-days` to still clean up such deployments once they are old enough |
+| `No usable timestamp` | The environment (`updated_at`) or ZAD deployment (`last_synced_at`) has no readable timestamp | Only the age check is skipped for it; the PR check still applies |
 | PR number extraction fails | `pr-number-pattern` doesn't match environment naming | Check `environment-pattern` and `pr-number-pattern` match your naming convention |
-| GitHub API rate limit hit | Too many environments being checked | Action includes 0.5s delay between checks. For 1000+ environments, run less frequently |
+| `failed-count` > 0 | A ZAD delete, GitHub environment delete or container delete failed | Check the warnings. Once the ZAD deployment is gone, a leftover image is not found again by a later run and has to be removed by hand |
+| `Skipping the container images of '<env>': the tag patterns contain invalid characters` | After `{pr}` is filled in, a pattern has characters outside `a-zA-Z0-9._-` and `*`: a wrong pattern, or a PR number from `pr-number-pattern` that is not a plain number | Fix `container-tag-patterns` or `pr-number-pattern` |
+| GitHub API rate limit hit | Too many environments being checked | The action pauses on its own when fewer than 10 requests remain. For 1000+ environments, run less frequently |
 | Overlapping cleanup runs | No concurrency guard | Add `concurrency: { group: scheduled-cleanup, cancel-in-progress: false }` to workflow |
 
 ### Token confusion guide

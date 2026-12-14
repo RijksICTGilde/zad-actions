@@ -104,8 +104,15 @@ jobs:
         with:
           api-key: ${{ secrets.ZAD_API_KEY }}
           project-id: my-project
+          source: zad
+          fail-on-error: true
+          delete-container: true
+          container-org: my-org
+          container-name: my-app
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 ```
+
+`source: zad` finds the PR deployments in the ZAD project itself; the default, `github-environments`, only finds those that still have a GitHub environment. `github-admin-token` is only needed to delete GitHub environments; without environments, leave it out and set `delete-github-env: false`. See [scheduled-cleanup](./scheduled-cleanup) for every input.
 
 ## Authentication
 
@@ -136,7 +143,7 @@ For cleanup operations, different tokens are needed depending on what you want t
 |-----------|---------------|-------------|
 | Delete GitHub deployments | `github-token` | `deployments: write` |
 | Delete GitHub environment | `github-admin-token` | Repository admin access |
-| Delete container image | `github-token` | `packages: delete` |
+| Delete container image | `github-token` | `packages: write` |
 
 The `github-admin-token` requires a personal access token (PAT) or GitHub App token with admin permissions on the repository. The default `GITHUB_TOKEN` does not have sufficient permissions to delete environments.
 

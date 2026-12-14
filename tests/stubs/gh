@@ -63,11 +63,19 @@ case "$ENDPOINT:$METHOD" in
     PR_NUMBER="${ENDPOINT##*/}"
     emit "$(stub_var GH_STUB_PULL "${PR_NUMBER}_STATUS" "404 Not Found")" "$(stub_var GH_STUB_PULL "$PR_NUMBER")"
     ;;
-  */packages/container/*/versions:GET)
-    PACKAGE="${ENDPOINT%/versions}"; PACKAGE="${PACKAGE##*/}"
-    emit "200 OK" "$(stub_var GH_STUB_VERSIONS "$PACKAGE" "[]")"
+  # The versions listing, which the caller asks for with a query (?per_page=100) and
+  # --paginate; the stub answers one page. GH_STUB_VERSIONS_STATUS_<package> turns the
+  # listing into a failure.
+  */packages/container/*/versions*:GET)
+    PACKAGE="${ENDPOINT%%\?*}"; PACKAGE="${PACKAGE%/versions}"; PACKAGE="${PACKAGE##*/}"
+    emit "$(stub_var GH_STUB_VERSIONS_STATUS "$PACKAGE" "200 OK")" "$(stub_var GH_STUB_VERSIONS "$PACKAGE" "[]")"
     ;;
-  */versions/*:DELETE)     emit "204 No Content" ;;
+  # GH_STUB_VERSION_DELETE_BODY is the error body, so a caller that reads GHCR's
+  # "You cannot delete the last tagged version" refusal can be tested.
+  */versions/*:DELETE)     emit "${GH_STUB_VERSION_DELETE_STATUS:-204 No Content}" "${GH_STUB_VERSION_DELETE_BODY:-}" ;;
+  # The whole-package delete that follows GHCR's "last tagged version" refusal.
+  # Matched after */versions/*:DELETE so a version delete never falls through here.
+  */packages/container/*:DELETE) emit "${GH_STUB_PACKAGE_DELETE_STATUS:-204 No Content}" ;;
   */deployments*:GET)      emit "200 OK" "${GH_STUB_DEPLOYMENTS:-}" ;;
   */deployments/*:*)       emit "204 No Content" ;;
   *)                       emit "200 OK" "[]" ;;

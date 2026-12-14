@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `cleanup` and `scheduled-cleanup`: a `*` in a container tag is a wildcard that matches any run of characters, and several patterns separated by whitespace are allowed. A pattern matches a whole tag and every other character is literal, so `pr-1 pr-1-*` reaches `pr-1` and `pr-1-20261201-abc` but not `pr-10`, `xpr-1-abc` or `main`, and `v1.2*` reaches `v1.2.3` but not `v1x2`. A Docker tag cannot contain a `*`, so no existing input changes meaning. A package is never deleted as a whole under a pattern: when GHCR refuses to delete the last tagged version, that version is left behind with a warning
+- `cleanup`: input `pr-number` (default the event's pull request) for the default tags on events that carry no pull request, such as `workflow_dispatch`. Only a plain number counts. Without a tag and without a PR number the action fails instead of guessing a tag
+- `cleanup`: input `fail-on-error` (default `false`); exits non-zero when the ZAD deployment or a container image could not be deleted, after cleaning up everything that could be cleaned up
+- `cleanup`: output `container-failed`; `true` when a container version was left behind
+- `scheduled-cleanup`: input `container-tag-patterns` (default `pr-{pr} pr-{pr}-*`), where `{pr}` is the PR number from the deployment name, for projects that tag their previews differently
+
+### Changed
+- `scheduled-cleanup` with `delete-container`: every build of the PR is deleted, the versions tagged `pr-<number>` and `pr-<number>-*`, not only the one tagged `pr-<number>`
+- `cleanup` with `delete-container` and no `container-tag` (or no `tag` in a `containers` entry): every build of the PR is deleted, the versions tagged `pr-<number>` and `pr-<number>-*`. The image delete used to be skipped
+
+### Fixed
+- `cleanup` and `scheduled-cleanup`: images of earlier pushes stay behind no more. A build tagged with both the moving `pr-<number>` and a fixed `pr-<number>-<date>-<time>-<sha>` keeps only the fixed tag once the next push moves the moving tag along (in GHCR, `rijksictgilde/wies` held a `pr-866-20261209-144056-db31b46` without a `pr-866`)
+- `cleanup` and `scheduled-cleanup`: the container versions listing is paginated. Without it only the 30 newest versions came back, so a package that also holds main builds hid the images of a PR that had been open a while
+- `cleanup` and `scheduled-cleanup`: a container versions listing that fails or cannot be read, and a version delete that fails, warn and count as a failure (`container-failed`, `failed-count`), so `fail-on-error: true` fails the run. A failed listing read as "no matching tag found" and a failed delete passed without a trace
+
+### Internal
+- `cleanup` and `scheduled-cleanup` share `scripts/container-versions.sh` for matching tags, the paginated listing and deleting versions. The patterns are escaped in jq, so a tag cannot smuggle in a regex
+- Smoke tests for every tag rule, pagination, failed listings and deletes under `fail-on-error`, and GHCR's refusal to delete the last tagged version
+
 ## [4.5.0] - 2026-12-08
 
 ### Added

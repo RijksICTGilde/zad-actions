@@ -220,7 +220,6 @@ jobs:
           delete-container: true
           container-org: ${{ github.repository_owner }}
           container-name: ${{ github.event.repository.name }}
-          container-tag: pr-${{ github.event.number }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 

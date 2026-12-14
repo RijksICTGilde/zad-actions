@@ -38,7 +38,10 @@ inputs:
     required: false
     default: ''
   container-tag:
-    description: 'Container tag to delete (for image deletion)'
+    description: >-
+      Container tag(s) to delete, separated by whitespace; '*' is a wildcard that
+      matches any run of characters. Defaults to every build of the pull request
+      ('pr-<number> pr-<number>-*')
     required: false
     default: ''
   containers:
@@ -46,8 +49,15 @@ inputs:
       JSON array of containers to delete:
       [{"org": "...", "name": "...", "tag": "..."}].
       Takes precedence over container-org/container-name/container-tag.
+      'tag' is optional and follows the same rules as container-tag.
     required: false
     default: ''
+  pr-number:
+    description: >-
+      Pull request number the default container tags are built from, for events that
+      carry no pull request (workflow_dispatch)
+    required: false
+    default: '${{ github.event.pull_request.number }}'
   github-token:
     description: 'GitHub token for deployment/PR operations (defaults to automatic token)'
     required: false
@@ -80,6 +90,12 @@ inputs:
     description: 'Skip cleanup for PRs created by bots (dependabot, renovate, pre-commit-ci, etc.)'
     required: false
     default: 'true'
+  fail-on-error:
+    description: >-
+      Exit non-zero when the ZAD deployment or a container image could not be
+      deleted, after cleaning up everything that could be cleaned up
+    required: false
+    default: 'false'
   max-retries:
     description: 'Maximum number of retries for transient ZAD API errors (0 to disable)'
     required: false
@@ -115,6 +131,11 @@ outputs:
   container-deleted:
     description: 'Whether the container image was deleted'
     value: ${{ steps.delete-container.outputs.deleted }}
+  container-failed:
+    description: >-
+      Whether a container version was left behind: a listing or a delete failed, or a
+      tag pattern matched the last tagged version of a package
+    value: ${{ steps.delete-container.outputs.failed || 'false' }}
   pr-comment-deleted:
     description: 'Whether the PR comment was deleted'
     value: ${{ steps.delete-pr-comment.outputs.deleted }}
@@ -351,8 +372,7 @@ runs:
         && inputs.delete-container == 'true'
         && (inputs.containers != ''
         || (inputs.container-org != ''
-        && inputs.container-name != ''
-        && inputs.container-tag != ''))
+        && inputs.container-name != ''))
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -360,20 +380,33 @@ runs:
         CONTAINER_NAME: ${{ inputs.container-name }}
         CONTAINER_TAG: ${{ inputs.container-tag }}
         CONTAINERS: ${{ inputs.containers }}
+        PR_NUMBER: ${{ inputs.pr-number }}
         ZAD_DELETED: ${{ steps.delete-zad.outputs.deleted }}
         ZAD_REASON: ${{ steps.delete-zad.outputs.reason }}
       run: |
+        # shellcheck source=../scripts/container-versions.sh
+        source "$GITHUB_ACTION_PATH/../scripts/container-versions.sh"
+
         # Keep the image while the ZAD deployment still exists: deleting it under
         # a live deployment causes ImagePullBackOff on the next pod restart.
         if [ "$ZAD_DELETED" = "false" ] && [ -n "$ZAD_REASON" ] && [ "$ZAD_REASON" != "not_found" ]; then
           echo "::warning::Skipping container image delete: the ZAD deployment could not be deleted and may still use the image"
           echo "deleted=false" >> "$GITHUB_OUTPUT"
+          echo "failed=false" >> "$GITHUB_OUTPUT"
           exit 0
         fi
 
-        # Build unified container list (JSON array)
+        # Without a tag every build of the pull request goes: the moving pr-<n> and the
+        # fixed pr-<n>-<date>-<time>-<sha> of each earlier push.
+        # case, not grep: grep anchors per line, so a multi-line pr-number passes on
+        # its first line and its other lines become extra tag patterns.
+        DEFAULT_TAGS=""
+        case "$PR_NUMBER" in
+          '' | *[!0-9]*) ;;
+          *) DEFAULT_TAGS="pr-$PR_NUMBER pr-$PR_NUMBER-*" ;;
+        esac
+
         if [ -n "$CONTAINERS" ]; then
-          # Multi-container mode: validate JSON
           if ! echo "$CONTAINERS" | jq empty 2>/dev/null; then
             echo "Error: containers input is not valid JSON"
             exit 1
@@ -385,25 +418,29 @@ runs:
             exit 1
           fi
 
-          # Validate each entry has org, name, and tag
           INVALID=$(echo "$CONTAINERS" | jq -r \
             '.[] | select(.org == null or .org == ""
-            or .name == null or .name == ""
-            or .tag == null or .tag == "")
-            | "missing org, name, or tag"' | head -n1)
+            or .name == null or .name == "")
+            | "missing org or name"' | head -n1)
           if [ -n "$INVALID" ]; then
-            echo "Error: each container must have non-empty 'org', 'name', and 'tag'"
+            echo "Error: each container must have non-empty 'org' and 'name'"
             exit 1
           fi
 
           CONTAINER_LIST="$CONTAINERS"
         else
-          # Single-container mode: build JSON array from individual inputs
           CONTAINER_LIST=$(jq -n --arg org "$CONTAINER_ORG" --arg name "$CONTAINER_NAME" --arg tag "$CONTAINER_TAG" \
             '[{org: $org, name: $name, tag: $tag}]')
         fi
 
-        # Validate all entries
+        CONTAINER_LIST=$(echo "$CONTAINER_LIST" | jq -c --arg default "$DEFAULT_TAGS" \
+          '[.[] | .tag = (if (.tag // "") == "" then $default else .tag end)]')
+        if echo "$CONTAINER_LIST" | jq -e 'any(.[]; .tag == "")' >/dev/null; then
+          echo "Error: no container tag given and no pull request number to derive one from"
+          echo "Error: set 'tag' (or container-tag), or pass pr-number for events without a pull request"
+          exit 1
+        fi
+
         BAD_ORGS=$(echo "$CONTAINER_LIST" | jq -r '.[].org' | grep -vE '^[a-zA-Z0-9._-]+$' || true)
         if [ -n "$BAD_ORGS" ]; then
           echo "Error: container org(s) contain invalid characters (allowed: a-z, A-Z, 0-9, ., _, -)"
@@ -414,65 +451,35 @@ runs:
           echo "Error: container name(s) contain invalid characters (allowed: a-z, A-Z, 0-9, ., _, -)"
           exit 1
         fi
-        # Container tags: check for dangerous characters (quotes, backticks, backslashes)
-        BAD_TAGS=$(echo "$CONTAINER_LIST" | jq -r '.[].tag' | grep -E '["`'\''\\]' || true)
-        if [ -n "$BAD_TAGS" ]; then
-          echo "Error: container tag(s) contain dangerous characters (quotes, backticks, backslashes not allowed)"
-          exit 1
-        fi
 
-        # Process each container (best-effort: one failure does not stop others)
-        ANY_DELETED=false
         ENTRY_COUNT=$(echo "$CONTAINER_LIST" | jq 'length')
+
+        # Every tag is checked before the first delete, and before it is logged: an
+        # invalid entry must not leave the entries before it already deleted.
+        for i in $(seq 0 $((ENTRY_COUNT - 1))); do
+          if ! valid_tag_patterns "$(echo "$CONTAINER_LIST" | jq -r ".[$i].tag")"; then
+            echo "Error: container tag(s) contain invalid characters (allowed: a-z, A-Z, 0-9, ., _, -, * as wildcard)"
+            exit 1
+          fi
+        done
+
+        ANY_DELETED=false
+        ANY_FAILED=false
 
         for i in $(seq 0 $((ENTRY_COUNT - 1))); do
           C_ORG=$(echo "$CONTAINER_LIST" | jq -r ".[$i].org")
           C_NAME=$(echo "$CONTAINER_LIST" | jq -r ".[$i].name")
-          C_TAG=$(echo "$CONTAINER_LIST" | jq -r ".[$i].tag")
+          C_TAGS=$(echo "$CONTAINER_LIST" | jq -r ".[$i].tag")
 
-          echo "Deleting container image: ghcr.io/$C_ORG/$C_NAME:$C_TAG"
+          echo "Deleting container versions of ghcr.io/$C_ORG/$C_NAME matching: $C_TAGS"
 
-          # Get all versions of the package and filter by tag using jq safely
-          VERSIONS=$(gh api "orgs/$C_ORG/packages/container/$C_NAME/versions" 2>/dev/null | \
-            jq -r --arg tag "$C_TAG" '.[] | select(.metadata.container.tags | index($tag)) | .id' 2>/dev/null || echo "")
-
-          if [ -z "$VERSIONS" ]; then
-            echo "Container image not found or no matching tag: ghcr.io/$C_ORG/$C_NAME:$C_TAG"
-            continue
-          fi
-
-          for VERSION_ID in $VERSIONS; do
-            echo "Deleting version: $VERSION_ID"
-
-            # Capture both stdout and stderr to detect "last tagged version" error
-            DELETE_OUTPUT=$(gh api "orgs/$C_ORG/packages/container/$C_NAME/versions/$VERSION_ID" -X DELETE 2>&1)
-            DELETE_RESULT=$?
-
-            if [ $DELETE_RESULT -eq 0 ]; then
-              echo "Deleted container version: $VERSION_ID"
-              ANY_DELETED=true
-            else
-              echo "$DELETE_OUTPUT"
-
-              # Check if this is the "last tagged version" error
-              if echo "$DELETE_OUTPUT" | grep -q "You cannot delete the last tagged version"; then
-                echo "This is the last tagged version. Deleting entire package instead..."
-
-                # Delete the entire package
-                if gh api "orgs/$C_ORG/packages/container/$C_NAME" -X DELETE 2>&1; then
-                  echo "Successfully deleted entire package: $C_NAME"
-                  ANY_DELETED=true
-                else
-                  echo "::warning::Failed to delete entire package: $C_NAME"
-                fi
-              else
-                echo "::warning::Failed to delete version: $VERSION_ID for ghcr.io/$C_ORG/$C_NAME:$C_TAG"
-              fi
-            fi
-          done
+          delete_container_versions "$C_ORG" "$C_NAME" "$C_TAGS" "true"
+          [ "$CONTAINER_DELETED_COUNT" -gt 0 ] && ANY_DELETED=true
+          [ "$CONTAINER_FAILED" = "true" ] && ANY_FAILED=true
         done
 
         echo "deleted=$ANY_DELETED" >> "$GITHUB_OUTPUT"
+        echo "failed=$ANY_FAILED" >> "$GITHUB_OUTPUT"
 
     - name: Delete PR Comment
       id: delete-pr-comment
@@ -515,3 +522,23 @@ runs:
         else
           echo "deleted=false" >> "$GITHUB_OUTPUT"
         fi
+
+    - name: Report cleanup errors
+      if: inputs.fail-on-error == 'true' && steps.bot-check.outputs.skipped != 'true'
+      shell: bash
+      env:
+        ZAD_REASON: ${{ steps.delete-zad.outputs.reason }}
+        CONTAINER_FAILED: ${{ steps.delete-container.outputs.failed }}
+      run: |
+        STATUS=0
+
+        if [ "$ZAD_REASON" = "error" ]; then
+          echo "::error::The ZAD deployment could not be deleted"
+          STATUS=1
+        fi
+        if [ "$CONTAINER_FAILED" = "true" ]; then
+          echo "::error::A container version was left behind"
+          STATUS=1
+        fi
+
+        exit "$STATUS"

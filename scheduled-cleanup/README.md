@@ -18,10 +18,11 @@ It finds those deployments in one of two places, set with `source`: the reposito
 | `fail-on-error` | No | `false` | Exit non-zero when a PR state could not be read or a cleanup failed, after cleaning up everything that could be cleaned up |
 | `delete-github-env` | No | `true` | Delete the GitHub environment |
 | `delete-github-deployments` | No | `true` | Delete GitHub deployments for each environment |
-| `delete-container` | No | `false` | Delete the container image from GHCR |
+| `delete-container` | No | `false` | Delete the PR's container versions from GHCR (see [Which Container Versions Are Deleted](#which-container-versions-are-deleted)) |
 | `container-org` | No | `''` | Organization owning the container |
 | `container-name` | No | `''` | Container package name |
 | `container-names` | No | `''` | Container package names separated by whitespace or newlines, for projects with more than one image; combined with `container-name` |
+| `container-tag-patterns` | No | `pr-{pr} pr-{pr}-*` | Tag patterns of the images to delete, separated by whitespace; `{pr}` is the PR number from the deployment name and `*` matches any run of characters |
 | `github-token` | No | `github.token` | GitHub token for API operations |
 | `github-admin-token` | No | `''` | GitHub token for environment deletion (needs repo admin permission) |
 | `api-base-url` | No | `https://operations-manager.rig.prd1.gn2.quattro.rijksapps.nl/api` | ZAD Operations Manager API base URL |
@@ -141,7 +142,7 @@ If your environments use a different naming convention (e.g., `preview-123`):
    - Submits a delete task to the ZAD V2 async API and polls until completion (with retry on transient errors)
    - Deletes GitHub deployments (marks inactive, then deletes)
    - Deletes the GitHub environment (if `github-admin-token` provided) — skipped when the ZAD delete failed
-   - Deletes the container image of every package in `container-name` and `container-names` (if `delete-container` enabled) — skipped when the ZAD delete failed
+   - Deletes the container versions matching `container-tag-patterns` in every package in `container-name` and `container-names` (if `delete-container` enabled) — skipped when the ZAD delete failed
 
 An environment counts toward `cleaned-count` only when every step for it succeeded, and toward `failed-count` otherwise. A ZAD deployment that was already gone (`not_found`) counts as clean.
 
@@ -150,6 +151,26 @@ An environment counts toward `cleaned-count` only when every step for it succeed
 A failed PR lookup is no proof the PR is closed, so the deployment is not marked stale by that criterion. The lookup is reported as a warning and counted in `lookup-failed-count`. The age check still fires, so a deployment without a readable PR state is cleaned up when old enough.
 
 With `fail-on-error: true`, the action exits non-zero if `lookup-failed-count` or `failed-count` is above zero (after cleaning up what could be cleaned).
+
+## Which Container Versions Are Deleted
+
+For a PR environment `pr-123`, every version of every package whose tag matches one of the `container-tag-patterns` is deleted. The default `pr-{pr} pr-{pr}-*` takes every build of the PR. Each push leaves the previous build only with its fixed `pr-123-20261209-144056-db31b46` tag, so a moving `pr-123` alone leaves every earlier build behind.
+
+`{pr}` is the PR number `pr-number-pattern` reads off the deployment name. In a pattern `*` stands for any run of characters; everything else is literal (a `.` is a dot), and a pattern matches a whole tag:
+
+| Patterns | Matches | Does not match |
+|----------|---------|----------------|
+| `pr-1 pr-1-*` | `pr-1`, `pr-1-20261201-abc` | `pr-10`, `pr-10-20261201-abc`, `xpr-1-abc`, `main` |
+| `preview-{pr}-*` for `pr-1` | `preview-1-20261201-abc` | `preview-10-20261201-abc`, `pr-1` |
+| `v1.2*` | `v1.2`, `v1.2.3` | `v1x2` |
+
+A version with more than one matching tag is deleted once. The listing is paginated, so images are found behind however many other builds the package holds.
+
+A listing or delete that fails is reported as a warning and counts toward `failed-count` (so `fail-on-error: true` fails the run). Once the ZAD deployment is gone, no later run finds the image, so a leftover must be removed by hand.
+
+GHCR refuses to delete the last tagged version of a package, and this action never deletes a whole package to get around that: deleting a package cannot be undone, and here the tags come from patterns, not from a tag someone named. Such a version is left behind with a warning and counts toward `failed-count`.
+
+Images without a tag (the per-architecture manifests, and versions that lost every tag) are not touched; a GHCR retention policy is the tool for those.
 
 ## Failed ZAD Deletes
 

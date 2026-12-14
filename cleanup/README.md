@@ -14,14 +14,16 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
 | `delete-container` | No | `false` | Delete the container image from GHCR |
 | `container-org` | No | `''` | Organization owning the container (for image deletion) |
 | `container-name` | No | `''` | Container package name (for image deletion) |
-| `container-tag` | No | `''` | Container tag to delete (for image deletion) |
-| `containers` | No | `''` | JSON array of containers to delete: `[{"org": "...", "name": "...", "tag": "..."}]`. Takes precedence over `container-org`/`container-name`/`container-tag`. |
+| `container-tag` | No | `''` | Container tag(s) to delete, separated by whitespace; `*` is a wildcard. Empty means every build of the pull request (see [Which Container Versions Are Deleted](#which-container-versions-are-deleted)) |
+| `containers` | No | `''` | JSON array of containers to delete: `[{"org": "...", "name": "...", "tag": "..."}]`. Takes precedence over `container-org`/`container-name`/`container-tag`. `tag` is optional and follows the same rules as `container-tag` |
+| `pr-number` | No | `github.event.pull_request.number` | Pull request number the default container tags are built from, for events that carry no pull request (`workflow_dispatch`) |
 | `github-token` | No | `github.token` | GitHub token for deployments/containers/PR (defaults to automatic token) |
 | `github-admin-token` | No | `''` | GitHub token for environment deletion (needs repo admin permission) |
 | `api-base-url` | No | `https://operations-manager.rig.prd1.gn2.quattro.rijksapps.nl/api` | ZAD Operations Manager API base URL |
 | `delete-pr-comment` | No | `true` | Delete the deploy PR comment (runs on a `pull_request` and on a `pull_request_target` event) |
 | `comment-header` | No | `## 🚀 Preview Deployment` | Header of the deploy comment to find and delete |
 | `skip-bot-prs` | No | `true` | Skip cleanup for PRs created by bots (dependabot, renovate, pre-commit-ci, etc.) |
+| `fail-on-error` | No | `false` | Exit non-zero when the ZAD deployment or a container image could not be deleted, after cleaning up everything that could be cleaned up |
 | `max-retries` | No | `3` | Maximum number of retries for transient API errors (0 to disable) |
 | `retry-delay` | No | `2` | Initial retry delay in seconds (doubles each retry) |
 | `task-timeout` | No | `300` | Maximum time in seconds to wait for async task completion |
@@ -37,6 +39,7 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
 | `github-env-delete-reason`   | Why it was not deleted (`not_found`, `permission_denied`, `zad_delete_failed`, `unknown`); empty when it was deleted or when the delete step did not run |
 | `github-deployments-deleted` | Whether GitHub deployments were deleted                  |
 | `container-deleted`          | Whether the container image was deleted                  |
+| `container-failed`           | Whether a container version was left behind: a listing or a delete failed, or a tag pattern matched the last tagged version of a package |
 | `pr-comment-deleted`         | Whether the PR comment was deleted                       |
 | `skipped`                    | Whether cleanup was skipped due to bot PR detection      |
 
@@ -67,7 +70,6 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
     delete-container: true
     container-org: minbzk
     container-name: regelrecht-mvp
-    container-tag: pr-${{ github.event.number }}
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 ```
 
@@ -110,7 +112,6 @@ cleanup-preview:
         delete-container: true
         container-org: ${{ github.repository_owner }}
         container-name: ${{ github.event.repository.name }}
-        container-tag: pr-${{ github.event.number }}
         github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
         delete-pr-comment: true
 ```
@@ -186,7 +187,6 @@ Check cleanup results and take action:
     delete-container: true
     container-org: ${{ github.repository_owner }}
     container-name: my-app
-    container-tag: pr-${{ github.event.number }}
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 
 - name: Report cleanup results
@@ -204,12 +204,30 @@ Check cleanup results and take action:
   run: echo "::warning::ZAD cleanup did not complete - may need manual cleanup"
 ```
 
+## Which Container Versions Are Deleted
+
+Without `container-tag` (or `tag` in `containers`), the versions tagged `pr-<number>` and `pr-<number>-*` are deleted: every build of the PR. Each push leaves the previous build only with its fixed `pr-<number>-<date>-<time>-<sha>` tag, so a moving `pr-<number>` alone leaves every earlier build behind. The number comes from the event or from `pr-number` (for events without a pull request). Without either, the action fails rather than guess a tag.
+
+A tag may hold more than one pattern, separated by whitespace, and `*` stands for any run of characters. Everything else is literal (a `.` is a dot), and a pattern matches a whole tag:
+
+| Pattern | Matches | Does not match |
+|---------|---------|----------------|
+| `pr-1 pr-1-*` | `pr-1`, `pr-1-20261201-abc` | `pr-10`, `pr-10-20261201-abc`, `xpr-1-abc`, `main` |
+| `test-abc-*` | `test-abc-1`, `test-abc-2` | `test-abcd-1`, `test-abc` |
+| `v1.2*` | `v1.2`, `v1.2.3` | `v1x2` |
+
+A version with more than one matching tag is deleted once. A failed listing or a failed delete is a warning and sets `container-failed`; with `fail-on-error: true` the action ends red after cleaning up everything it could.
+
+GHCR refuses to delete the last tagged version of a package; the only way to remove that image is to delete the whole package. Deleting a package cannot be undone, so this action only does it when the tag names exactly one tag, never for a tag pattern. Under a pattern the version is left behind with a warning and `container-failed`.
+
+Images without a tag (the per-architecture manifests, and versions that lost every tag) are not touched; a GHCR retention policy is the tool for those.
+
 ## How It Works
 
 1. **Delete ZAD Deployment**: Submits a delete task to the ZAD Operations Manager V2 async API and polls until completion
 2. **Delete GitHub Deployments** (optional): Marks all deployments for the environment as inactive, then deletes them
 3. **Delete GitHub Environment** (optional): Deletes the GitHub environment — skipped when step 1 failed, because the environment is the handle `scheduled-cleanup` uses to find and retry the leftover deployment
-4. **Delete Container Image** (optional): Finds and deletes the container version with the specified tag — skipped when step 1 failed, because a live deployment may still use the image
+4. **Delete Container Image** (optional): Finds and deletes every container version whose tag matches `container-tag` (by default every build of the pull request) — skipped when step 1 failed, because a live deployment may still use the image
 5. **Delete PR Comment** (optional): Removes the deploy comment from the PR. Runs on `pull_request` and `pull_request_target` events; GitHub sends no `pull_request` event for PRs with merge conflicts
 
 Each step runs independently and won't fail the action if it fails (cleanup is best-effort). Check the outputs to see what was actually deleted.

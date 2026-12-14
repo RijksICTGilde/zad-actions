@@ -151,13 +151,15 @@ jobs:
           delete-container: 'true'
           containers: |
             [
-              {"org": "${{ github.repository_owner }}", "name": "<image-1>", "tag": "pr-${{ github.event.number }}"},
-              {"org": "${{ github.repository_owner }}", "name": "<image-2>", "tag": "pr-${{ github.event.number }}"}
+              {"org": "${{ github.repository_owner }}", "name": "<image-1>"},
+              {"org": "${{ github.repository_owner }}", "name": "<image-2>"}
             ]
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 ```
 
-   For single-component, use the individual `container-org`/`container-name`/`container-tag` inputs instead:
+   Without a `tag`, every build of the PR is deleted: the versions tagged `pr-<number>` and `pr-<number>-*`. Only add a `tag` when the images are tagged differently; `*` is a wildcard and several patterns are separated by whitespace.
+
+   For single-component, use the individual `container-org`/`container-name` inputs instead (`container-tag` follows the same rule as `tag`):
 
 ```yaml
   cleanup-preview:
@@ -179,7 +181,6 @@ jobs:
           delete-container: 'true'
           container-org: ${{ github.repository_owner }}
           container-name: ${{ github.event.repository.name }}
-          container-tag: pr-${{ github.event.number }}
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 ```
 
@@ -198,11 +199,18 @@ jobs:
         with:
           api-key: ${{ secrets.ZAD_API_KEY }}
           project-id: <project-id>
+          source: zad
+          fail-on-error: true
           delete-container: true
           container-org: ${{ github.repository_owner }}
           container-name: ${{ github.event.repository.name }}
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 ```
+
+   - `source: zad` finds the PR deployments in the ZAD project itself. The default, `github-environments`, only finds deployments that still have a GitHub environment
+   - Without GitHub environments per PR (no `environment:` on the preview job), leave out `github-admin-token` and set `delete-github-env: false`
+   - For more than one image, list the packages in `container-names` (whitespace or newline separated) instead of `container-name`
+   - `container-tag-patterns` (default `pr-{pr} pr-{pr}-*`) only needs setting when the preview images are tagged differently
 
    Add `concurrency: { group: scheduled-cleanup, cancel-in-progress: false }` when scheduled-cleanup is included.
 
@@ -222,6 +230,6 @@ jobs:
 - Always use `@v4` for zad-actions references (current major version)
 - The `github-token` input defaults to `${{ github.token }}` so it doesn't need to be passed explicitly
 - `pull-requests: write` permission is needed for `comment-on-pr` and `delete-pr-comment`
-- `packages: delete` permission is needed for container deletion (note: different from `packages: write`)
+- `packages: write` permission is needed for container deletion, and the repository needs the `Admin` role on the package (package settings, **Manage Actions access**)
 - ZAD URL pattern: `https://{component}-{deployment}-{project}.rig.prd1.gn2.quattro.rijksapps.nl`
 - Bot PRs (dependabot, renovate, pre-commit-ci, github-actions) are skipped by default. Add `skip-bot-prs: 'false'` to deploy/cleanup if the user wants bot PR deployments

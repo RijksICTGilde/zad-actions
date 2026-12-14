@@ -37,7 +37,7 @@ The actions validate all inputs to prevent injection attacks:
 ### Token Permissions
 
 Use the principle of least privilege when configuring GitHub tokens:
-- `github-token`: Only needs `deployments: write` and `packages: delete` (if using container cleanup)
+- `github-token`: Only needs `deployments: write` and `packages: write` (if using container cleanup)
 - `github-admin-token`: Required only for environment deletion; use a dedicated token with minimal scope
 
 ## Best Practices

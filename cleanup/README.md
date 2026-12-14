@@ -150,7 +150,7 @@ permissions:
 | Delete ZAD deployment | ZAD API token | `Developer CI` (not on production; production needs `Ops`) |
 | Delete GitHub deployments | `github-token` | `deployments: write` |
 | Delete GitHub environment | `github-admin-token` | Repository admin access |
-| Delete container image | `github-token` | `packages: delete` |
+| Delete container image | `github-token` | `packages: write` |
 | Delete PR comment | `github-token` | `pull-requests: write` |
 
 **Note:** The default `GITHUB_TOKEN` cannot delete GitHub environments. You need a Personal Access Token (PAT) or GitHub App token with admin permissions for the repository.

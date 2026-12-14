@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cleanup` and `scheduled-cleanup`: the container versions listing is paginated. Without it only the 30 newest versions came back, so a package that also holds main builds hid the images of a PR that had been open a while
 - `cleanup` and `scheduled-cleanup`: a container versions listing that fails or cannot be read, and a version delete that fails, warn and count as a failure (`container-failed`, `failed-count`), so `fail-on-error: true` fails the run. A failed listing read as "no matching tag found" and a failed delete passed without a trace
 
+### Documentation
+- README, the `generate-workflow` and `debug-deploy` skills: the scheduled-cleanup example uses `source: zad`, the cleanup examples leave out `container-tag` (every build of the PR), and the troubleshooting tables follow the current messages of both actions
+- README, SECURITY.md and `generate-workflow`: deleting container images needs `packages: write`; `packages: delete` does not exist
+
 ### Internal
 - `cleanup` and `scheduled-cleanup` share `scripts/container-versions.sh` for matching tags, the paginated listing and deleting versions. The patterns are escaped in jq, so a tag cannot smuggle in a regex
 - Smoke tests for every tag rule, pagination, failed listings and deletes under `fail-on-error`, and GHCR's refusal to delete the last tagged version

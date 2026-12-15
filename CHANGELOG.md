@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.5.2] - 2026-12-15
+
 ### Fixed
 - `cleanup`: `delete-github-env: true` without `github-admin-token` warns and sets `github-env-delete-reason` to `no_admin_token`. The delete step was skipped in silence, so environments piled up without anyone noticing
 

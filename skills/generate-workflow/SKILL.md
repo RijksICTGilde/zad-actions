@@ -49,7 +49,6 @@ name: Deploy
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
   push:
     branches: [main]  # only if production-deploy enabled
 
@@ -59,7 +58,6 @@ env:
 
 jobs:
   build:
-    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -80,7 +78,7 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:pr-${{ github.event.number }}
 
   deploy-preview:
-    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    if: github.event_name == 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -105,7 +103,7 @@ jobs:
 
 ```yaml
   deploy-preview:
-    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    if: github.event_name == 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -129,47 +127,28 @@ jobs:
             ]
 ```
 
-   If `multi-component` is enabled, use the `containers` JSON input in the cleanup step instead of `container-org`/`container-name`/`container-tag`:
+   **Generate the cleanup as a separate workflow**, `.github/workflows/cleanup-preview.yml`, on `pull_request_target`, never as a job in the deploy workflow above. GitHub sends no `pull_request` event when a PR with merge conflicts is closed, so a cleanup on `pull_request` misses those PRs:
 
 ```yaml
-  cleanup-preview:
-    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+name: Cleanup Preview
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cleanup:
+    # Fork PRs never got a preview, and this job runs with secrets.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       deployments: write
       packages: write
-      pull-requests: write
+      pull-requests: write  # if delete-pr-comment
     steps:
-      - name: Cleanup
-        uses: RijksICTGilde/zad-actions/cleanup@v4
-        with:
-          api-key: ${{ secrets.ZAD_API_KEY }}
-          project-id: <project-id>
-          deployment-name: pr-${{ github.event.pull_request.number }}
-          delete-github-env: 'true'
-          delete-github-deployments: 'true'
-          delete-container: 'true'
-          containers: |
-            [
-              {"org": "${{ github.repository_owner }}", "name": "<image-1>"},
-              {"org": "${{ github.repository_owner }}", "name": "<image-2>"}
-            ]
-          github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
-```
-
-   Without a `tag`, every build of the PR is deleted: the versions tagged `pr-<number>` and `pr-<number>-*`. Only add a `tag` when the images are tagged differently; `*` is a wildcard and several patterns are separated by whitespace.
-
-   For single-component, use the individual `container-org`/`container-name` inputs instead (`container-tag` follows the same rule as `tag`):
-
-```yaml
-  cleanup-preview:
-    if: github.event_name == 'pull_request' && github.event.action == 'closed'
-    runs-on: ubuntu-latest
-    permissions:
-      deployments: write
-      packages: write
-      pull-requests: write
-    steps:
+      # pull_request_target runs with secrets: never check out or run the PR's code here.
       - name: Cleanup
         uses: RijksICTGilde/zad-actions/cleanup@v4
         with:
@@ -182,6 +161,24 @@ jobs:
           container-org: ${{ github.repository_owner }}
           container-name: ${{ github.event.repository.name }}
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
+```
+
+   Rules for this workflow:
+   - **Never add `actions/checkout`** or any step that runs code from the PR. `pull_request_target` runs with secrets and a write token, also for PRs from a fork. The cleanup action needs no checkout. Keep the comment above the steps in the generated file
+   - Keep the `if:` guard: it skips PRs from a fork, which never got a preview because the deploy runs on `pull_request`
+   - Tell the user that changes to this workflow only take effect after they are merged, since `pull_request_target` runs the file from the base branch
+   - Recommend `scheduled-cleanup` with `source: zad` as a safety net: a failed cleanup is not retried, and a deploy still running when the PR closes can create the deployment again
+
+   Without `container-tag`, every build of the PR is deleted: the versions tagged `pr-<number>` and `pr-<number>-*`. Only add `container-tag` when the images are tagged differently; `*` is a wildcard and several patterns are separated by whitespace.
+
+   If `multi-component` is enabled, replace `container-org`/`container-name` with the `containers` JSON input (`tag` is optional and follows the same rule as `container-tag`):
+
+```yaml
+          containers: |
+            [
+              {"org": "${{ github.repository_owner }}", "name": "<image-1>"},
+              {"org": "${{ github.repository_owner }}", "name": "<image-2>"}
+            ]
 ```
 
    If `scheduled-cleanup` is enabled, add a separate workflow or job:
@@ -223,7 +220,7 @@ jobs:
    - `ZAD_API_KEY` (always required): a ZAD API token. In the Operations Manager, on the project's **Team** tab under **Leden en tokens**, an `Admin` adds a service account with the role `Developer CI` and makes a token for it. `Developer CI` changes deployments that are not on production and reads as `Viewer`, which covers what the actions read back afterwards (the task and the URLs). For a production deploy use a separate service account, stored as an environment secret: `Ops CI` when the pipeline only replaces the image of an existing deployment, `Ops` otherwise. Not a token of a human member, which carries every role that person has. Every token expires (30 days by default, 365 at most), so the secret needs replacing before then
    - `GITHUB_ADMIN_TOKEN` (if `delete-github-env` is used) — PAT with repo admin permissions
 
-6. **Output the workflow** as a code block the user can copy, or write directly to `.github/workflows/deploy.yml` if the user confirms.
+6. **Output the workflows** as code blocks the user can copy, or write them directly to `.github/workflows/deploy.yml` and `.github/workflows/cleanup-preview.yml` if the user confirms.
 
 ## Important notes
 

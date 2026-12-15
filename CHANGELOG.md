@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- README, `cleanup` README and the `generate-workflow` skill: the PR cleanup is a workflow of its own on `pull_request_target: [closed]`, with a guard that skips PRs from a fork and a warning never to check out the PR's code there. On `pull_request`, in the same workflow as build and deploy, it never ran for a PR closed with merge conflicts
+
 ## [4.5.1] - 2026-12-14
 
 ### Added

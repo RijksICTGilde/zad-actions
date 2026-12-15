@@ -36,7 +36,7 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
 | `zad-deleted`                | Whether this run deleted the ZAD deployment (`true`/`false`). `false` when the deployment was already gone — a clean end state, not a failure |
 | `zad-delete-reason`          | Why the ZAD deployment was not deleted (`not_found` or `error`); empty when it was deleted. `zad-deleted` `false` with `not_found` is a clean end state, `error` means the delete itself failed |
 | `github-env-deleted`         | Whether the GitHub environment was deleted               |
-| `github-env-delete-reason`   | Why it was not deleted (`not_found`, `permission_denied`, `zad_delete_failed`, `unknown`); empty when it was deleted or when the delete step did not run |
+| `github-env-delete-reason`   | Why it was not deleted (`not_found`, `permission_denied`, `zad_delete_failed`, `no_admin_token`, `unknown`); empty when it was deleted or when the delete step did not run |
 | `github-deployments-deleted` | Whether GitHub deployments were deleted                  |
 | `container-deleted`          | Whether the container image was deleted                  |
 | `container-failed`           | Whether a container version was left behind: a listing or a delete failed, or a tag pattern matched the last tagged version of a package |

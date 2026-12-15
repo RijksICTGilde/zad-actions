@@ -953,6 +953,28 @@ jobs:
           fi
           grep -q 'environments/pr123 ' "$GH_STUB_LOG" || { echo "::error::no delete for the plain environment name"; exit 1; }
 
+      - name: Cleanup that asks for an environment delete without github-admin-token
+        id: no-admin
+        uses: ./cleanup
+        with:
+          api-key: stub
+          skip-bot-prs: 'false'
+          project-id: testproject
+          deployment-name: pr123
+          delete-github-env: 'true'
+          delete-github-deployments: 'false'
+          delete-container: 'false'
+          delete-pr-comment: 'false'
+
+      - name: Without github-admin-token the delete is reported, not skipped in silence
+        env:
+          ENV_DELETED: ${{ steps.no-admin.outputs.github-env-deleted }}
+          REASON: ${{ steps.no-admin.outputs.github-env-delete-reason }}
+        run: |
+          # The step used to be skipped by its if:, leaving both outputs empty and no warning.
+          [ "$ENV_DELETED" = "false" ] || { echo "::error::expected github-env-deleted=false, got '$ENV_DELETED'"; exit 1; }
+          [ "$REASON" = "no_admin_token" ] || { echo "::error::expected reason no_admin_token, got '$REASON'"; exit 1; }
+
       - name: The deployment was already gone
         run: |
           {

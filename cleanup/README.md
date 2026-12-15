@@ -70,7 +70,7 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
     delete-container: true
     container-org: minbzk
     container-name: regelrecht-mvp
-    # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+    # Every build of the PR: pr-<n> and any pr-<n>-* tag
     container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 ```
@@ -85,7 +85,7 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
     project-id: my-project
     deployment-name: pr${{ github.event.pull_request.number }}
     delete-container: true
-    # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+    # Every build of the PR: pr-<n> and any pr-<n>-* tag
     containers: |
       [
         {"org": "my-org", "name": "frontend", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"},
@@ -129,11 +129,11 @@ jobs:
           delete-container: true
           container-org: ${{ github.repository_owner }}
           container-name: ${{ github.event.repository.name }}
-          # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+          # Every build of the PR: pr-<n> and any pr-<n>-* tag
           container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
           # Bot PRs may have a preview too (a manual run), so clean them up; one without a preview ends as not_found.
-          # Only a PR Dependabot closes itself runs without secrets, so skip that one.
+          # A run Dependabot starts (it closes its own PR) may get only Dependabot secrets, so skip it; scheduled-cleanup catches what it leaves.
           skip-bot-prs: ${{ github.actor == 'dependabot[bot]' }}
           delete-pr-comment: true
 ```
@@ -221,7 +221,7 @@ Check cleanup results and take action:
     delete-container: true
     container-org: ${{ github.repository_owner }}
     container-name: my-app
-    # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+    # Every build of the PR: pr-<n> and any pr-<n>-* tag
     container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 

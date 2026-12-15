@@ -160,18 +160,18 @@ jobs:
           delete-container: 'true'
           container-org: ${{ github.repository_owner }}
           container-name: ${{ github.event.repository.name }}
-          # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+          # Every build of the PR: pr-<n> and any pr-<n>-* tag
           container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
           # Bot PRs may have a preview too (a manual run), so clean them up; one without a preview ends as not_found.
-          # Only a PR Dependabot closes itself runs without secrets, so skip that one.
+          # A run Dependabot starts (it closes its own PR) may get only Dependabot secrets, so skip it; scheduled-cleanup catches what it leaves.
           skip-bot-prs: ${{ github.actor == 'dependabot[bot]' }}
 ```
 
    Rules for this workflow:
    - **Never add `actions/checkout`** or any step that runs code from the PR. `pull_request_target` runs with secrets and a write token, also for PRs from a fork. The cleanup action needs no checkout. Keep the comment above the steps in the generated file
    - Keep the `if:` guard: it skips PRs from a fork, which never got a preview because the deploy runs on `pull_request`
-   - Keep `skip-bot-prs: ${{ github.actor == 'dependabot[bot]' }}`. On `pull_request_target` a bot PR gets the secrets, so its preview (from a manual run) is cleaned up too, and one without a preview ends as `not_found`, which counts as clean. Only a run Dependabot starts itself, when it closes its own PR, gets no secrets, so that one is skipped
+   - Keep `skip-bot-prs: ${{ github.actor == 'dependabot[bot]' }}`. On `pull_request_target` a bot PR gets the secrets, so its preview (from a manual run) is cleaned up too, and one without a preview ends as `not_found`, which counts as clean. A run Dependabot starts itself, when it closes its own PR, may get only Dependabot secrets, so that one is skipped; `scheduled-cleanup` catches what it leaves
    - Tell the user that changes to this workflow only take effect after they are merged, since `pull_request_target` runs the file from the base branch
    - Recommend `scheduled-cleanup` with `source: zad` as a safety net: a failed cleanup is not retried, and a deploy still running when the PR closes can create the deployment again
 
@@ -180,7 +180,7 @@ jobs:
    If `multi-component` is enabled, replace `container-org`/`container-name`/`container-tag` with the `containers` JSON input, again with the tags written out:
 
 ```yaml
-          # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+          # Every build of the PR: pr-<n> and any pr-<n>-* tag
           containers: |
             [
               {"org": "${{ github.repository_owner }}", "name": "<image-1>", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"},

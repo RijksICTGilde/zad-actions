@@ -8,9 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Documentation
-- README, `cleanup` README and the `generate-workflow` skill: the PR cleanup is a workflow of its own on `pull_request_target: [closed]`, with a guard that skips PRs from a fork and a warning never to check out the PR's code there. On `pull_request`, in the same workflow as build and deploy, it never ran for a PR closed with merge conflicts
+- README, `cleanup` README and the `generate-workflow` skill: the PR cleanup is a workflow of its own on `pull_request_target: [closed]`, with a guard that skips PRs from a fork, `skip-bot-prs` only for runs Dependabot starts, and a warning never to check out the PR's code there. On `pull_request`, in the same workflow as build and deploy, it never ran for a PR closed with merge conflicts
 - README, the `cleanup` and `scheduled-cleanup` READMEs and the `generate-workflow` skill: the examples write the container tags out (`pr-<n> pr-<n>-*`, `container-tag-patterns: 'pr-{pr} pr-{pr}-*'`) with a comment, so the workflow shows what gets deleted instead of leaving it to the default
-- README, `cleanup` README and `generate-workflow`: the cleanup workflow sets `skip-bot-prs: ${{ github.actor == 'dependabot[bot]' }}`. A bot PR can have a preview from a manual run, and on `pull_request_target` it gets the secrets; only a PR Dependabot closes itself runs without them
 
 ## [4.5.1] - 2026-12-14
 

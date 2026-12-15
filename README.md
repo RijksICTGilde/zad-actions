@@ -60,7 +60,7 @@ Reusable GitHub Actions for deploying to [ZAD](https://github.com/RijksICTGilde/
     delete-container: true
     container-org: my-org
     container-name: my-app
-    # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+    # Every build of the PR: pr-<n> and any pr-<n>-* tag
     container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
     github-token: ${{ secrets.GITHUB_TOKEN }}
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
@@ -76,7 +76,7 @@ Reusable GitHub Actions for deploying to [ZAD](https://github.com/RijksICTGilde/
     project-id: my-project
     deployment-name: my-deployment
     delete-container: true
-    # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+    # Every build of the PR: pr-<n> and any pr-<n>-* tag
     containers: |
       [
         {"org": "my-org", "name": "frontend", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"},
@@ -264,24 +264,16 @@ jobs:
           delete-container: true
           container-org: ${{ github.repository_owner }}
           container-name: ${{ github.event.repository.name }}
-          # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+          # Every build of the PR: pr-<n> and any pr-<n>-* tag
           container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
           # Bot PRs may have a preview too (a manual run), so clean them up; one without a preview ends as not_found.
-          # Only a PR Dependabot closes itself runs without secrets, so skip that one.
+          # A run Dependabot starts (it closes its own PR) may get only Dependabot secrets, so skip it; scheduled-cleanup catches what it leaves.
           skip-bot-prs: ${{ github.actor == 'dependabot[bot]' }}
           delete-pr-comment: true
 ```
 
-Why a separate workflow on `pull_request_target`:
-
-- GitHub sends no `pull_request` event when a PR with merge conflicts is closed, so a cleanup on `pull_request` never runs for those PRs. `pull_request_target` does fire.
-- The job needs the same permissions and secrets as a cleanup on `pull_request`. The difference is that `pull_request_target` also hands them to PRs from a fork. The `if:` guard skips those: a fork PR never got a preview, because the deploy runs on `pull_request`, where a fork gets no secrets.
-- `pull_request_target` runs the workflow file from the base branch, so a change to this workflow only takes effect after it is merged.
-- A cleanup that fails (ZAD unreachable, an expired token) is not retried, and a deploy run still busy when the PR closes can create the deployment again after it was removed. Run [scheduled-cleanup](./scheduled-cleanup) with `source: zad` as a safety net; it finds and removes what is left behind.
-
-> [!WARNING]
-> Never check out or run the PR's code in this workflow. It runs with secrets and a write token, also for PRs from outside. No `actions/checkout` of `github.event.pull_request.head.sha` or `head.ref`, no build, no scripts from the PR. The cleanup action needs no checkout at all.
+Why a separate workflow, and what never to do in it: see [cleanup](./cleanup#pr-closed-cleanup-workflow).
 
 ## ZAD Operations Manager API
 

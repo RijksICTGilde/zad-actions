@@ -70,6 +70,8 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
     delete-container: true
     container-org: minbzk
     container-name: regelrecht-mvp
+    # Every build of the PR: pr-<n> and any pr-<n>-* tag
+    container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 ```
 
@@ -83,38 +85,68 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
     project-id: my-project
     deployment-name: pr${{ github.event.pull_request.number }}
     delete-container: true
+    # Every build of the PR: pr-<n> and any pr-<n>-* tag
     containers: |
       [
-        {"org": "my-org", "name": "frontend", "tag": "pr-${{ github.event.number }}"},
-        {"org": "my-org", "name": "api", "tag": "pr-${{ github.event.number }}"}
+        {"org": "my-org", "name": "frontend", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"},
+        {"org": "my-org", "name": "api", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"}
       ]
 ```
 
 ### PR Closed Cleanup Workflow
 
+Put the cleanup in a workflow of its own, on `pull_request_target`, not in the build and deploy workflow:
+
 ```yaml
-cleanup-preview:
-  if: github.event_name == 'pull_request' && github.event.action == 'closed'
-  runs-on: ubuntu-latest
-  permissions:
-    deployments: write
-    packages: write
-    pull-requests: write  # For delete-pr-comment
-  steps:
-    - name: Cleanup PR preview
-      uses: RijksICTGilde/zad-actions/cleanup@v4
-      with:
-        api-key: ${{ secrets.ZAD_API_KEY }}
-        project-id: my-project
-        deployment-name: pr${{ github.event.pull_request.number }}
-        delete-github-env: true
-        delete-github-deployments: true
-        delete-container: true
-        container-org: ${{ github.repository_owner }}
-        container-name: ${{ github.event.repository.name }}
-        github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
-        delete-pr-comment: true
+# .github/workflows/cleanup-preview.yml
+name: Cleanup Preview
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cleanup:
+    # Fork PRs never got a preview, and this job runs with secrets.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      deployments: write
+      packages: write
+      pull-requests: write  # For delete-pr-comment
+    steps:
+      # pull_request_target runs with secrets: never check out or run the PR's code here.
+      - name: Cleanup PR preview
+        uses: RijksICTGilde/zad-actions/cleanup@v4
+        with:
+          api-key: ${{ secrets.ZAD_API_KEY }}
+          project-id: my-project
+          deployment-name: pr${{ github.event.pull_request.number }}
+          delete-github-env: true
+          delete-github-deployments: true
+          delete-container: true
+          container-org: ${{ github.repository_owner }}
+          container-name: ${{ github.event.repository.name }}
+          # Every build of the PR: pr-<n> and any pr-<n>-* tag
+          container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
+          github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
+          # Bot PRs may have a preview too (a manual run), so clean them up; one without a preview ends as not_found.
+          # A run Dependabot starts (it closes its own PR) may get only Dependabot secrets, so skip it; scheduled-cleanup catches what it leaves.
+          skip-bot-prs: ${{ github.actor == 'dependabot[bot]' }}
+          delete-pr-comment: true
 ```
+
+Why a separate workflow on `pull_request_target`:
+
+- GitHub sends no `pull_request` event when a PR with merge conflicts is closed, so a cleanup on `pull_request` never runs for those PRs. `pull_request_target` does fire.
+- The job needs the same permissions and secrets as a cleanup on `pull_request`. The difference is that `pull_request_target` also hands them to PRs from a fork. The `if:` guard skips those: a fork PR never got a preview, because the deploy runs on `pull_request`, where a fork gets no secrets.
+- `pull_request_target` runs the workflow file from the base branch, so a change to this workflow only takes effect after it is merged.
+- A cleanup that fails (ZAD unreachable, an expired token) is not retried, and a deploy run still busy when the PR closes can create the deployment again after it was removed. Run [scheduled-cleanup](../scheduled-cleanup) with `source: zad` as a safety net; it finds and removes what is left behind.
+
+> [!WARNING]
+> Never check out or run the PR's code in this workflow. It runs with secrets and a write token, also for PRs from outside. No `actions/checkout` of `github.event.pull_request.head.sha` or `head.ref`, no build, no scripts from the PR. The cleanup action needs no checkout at all.
 
 ### Delete PR Comment
 
@@ -166,6 +198,8 @@ For automated periodic cleanup of stale PR environments, use the dedicated [sche
     project-id: my-project
     delete-github-env: true
     delete-container: true
+    # Every build of each closed PR; {pr} is the number from the deployment name
+    container-tag-patterns: 'pr-{pr} pr-{pr}-*'
     container-org: my-org
     container-name: my-app
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
@@ -187,6 +221,8 @@ Check cleanup results and take action:
     delete-container: true
     container-org: ${{ github.repository_owner }}
     container-name: my-app
+    # Every build of the PR: pr-<n> and any pr-<n>-* tag
+    container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 
 - name: Report cleanup results

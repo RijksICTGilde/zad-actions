@@ -60,7 +60,8 @@ Reusable GitHub Actions for deploying to [ZAD](https://github.com/RijksICTGilde/
     delete-container: true
     container-org: my-org
     container-name: my-app
-    container-tag: pr-123
+    # Every build of the PR: pr-<n> and any pr-<n>-* tag
+    container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
     github-token: ${{ secrets.GITHUB_TOKEN }}
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 ```
@@ -75,10 +76,11 @@ Reusable GitHub Actions for deploying to [ZAD](https://github.com/RijksICTGilde/
     project-id: my-project
     deployment-name: my-deployment
     delete-container: true
+    # Every build of the PR: pr-<n> and any pr-<n>-* tag
     containers: |
       [
-        {"org": "my-org", "name": "frontend", "tag": "pr-123"},
-        {"org": "my-org", "name": "api", "tag": "pr-123"}
+        {"org": "my-org", "name": "frontend", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"},
+        {"org": "my-org", "name": "api", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"}
       ]
 ```
 
@@ -107,6 +109,8 @@ jobs:
           source: zad
           fail-on-error: true
           delete-container: true
+          # Every build of each closed PR; {pr} is the number from the deployment name
+          container-tag-patterns: 'pr-{pr} pr-{pr}-*'
           container-org: my-org
           container-name: my-app
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
@@ -156,7 +160,6 @@ name: Deploy
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
   push:
     branches: [main]
 
@@ -166,7 +169,6 @@ env:
 
 jobs:
   build:
-    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -191,7 +193,7 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:pr-${{ github.event.number }}
 
   deploy-preview:
-    if: github.event_name == 'pull_request' && github.event.action != 'closed'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     needs: build
     environment:
@@ -208,27 +210,6 @@ jobs:
           component: web
           image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:pr-${{ github.event.number }}
           clone-from: production
-
-  cleanup-preview:
-    if: github.event_name == 'pull_request' && github.event.action == 'closed'
-    runs-on: ubuntu-latest
-    permissions:
-      deployments: write
-      packages: write
-    steps:
-      - name: Cleanup
-        uses: RijksICTGilde/zad-actions/cleanup@v4
-        with:
-          api-key: ${{ secrets.ZAD_API_KEY }}
-          project-id: my-project
-          deployment-name: pr${{ github.event.pull_request.number }}
-          delete-github-env: true
-          delete-github-deployments: true
-          delete-container: true
-          container-org: ${{ github.repository_owner }}
-          container-name: ${{ github.event.repository.name }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 
   deploy-production:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -248,6 +229,51 @@ jobs:
           component: web
           image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
 ```
+
+The cleanup goes in a workflow of its own:
+
+```yaml
+# .github/workflows/cleanup-preview.yml
+name: Cleanup Preview
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cleanup:
+    # Fork PRs never got a preview, and this job runs with secrets.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      deployments: write
+      packages: write
+      pull-requests: write  # For delete-pr-comment
+    steps:
+      # pull_request_target runs with secrets: never check out or run the PR's code here.
+      - name: Cleanup PR preview
+        uses: RijksICTGilde/zad-actions/cleanup@v4
+        with:
+          api-key: ${{ secrets.ZAD_API_KEY }}
+          project-id: my-project
+          deployment-name: pr${{ github.event.pull_request.number }}
+          delete-github-env: true
+          delete-github-deployments: true
+          delete-container: true
+          container-org: ${{ github.repository_owner }}
+          container-name: ${{ github.event.repository.name }}
+          # Every build of the PR: pr-<n> and any pr-<n>-* tag
+          container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
+          github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
+          # Bot PRs may have a preview too (a manual run), so clean them up; one without a preview ends as not_found.
+          # A run Dependabot starts (it closes its own PR) may get only Dependabot secrets, so skip it; scheduled-cleanup catches what it leaves.
+          skip-bot-prs: ${{ github.actor == 'dependabot[bot]' }}
+          delete-pr-comment: true
+```
+
+Why a separate workflow, and what never to do in it: see [cleanup](./cleanup#pr-closed-cleanup-workflow).
 
 ## ZAD Operations Manager API
 

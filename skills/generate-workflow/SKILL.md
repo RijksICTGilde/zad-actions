@@ -160,6 +160,8 @@ jobs:
           delete-container: 'true'
           container-org: ${{ github.repository_owner }}
           container-name: ${{ github.event.repository.name }}
+          # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+          container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 ```
 
@@ -169,15 +171,16 @@ jobs:
    - Tell the user that changes to this workflow only take effect after they are merged, since `pull_request_target` runs the file from the base branch
    - Recommend `scheduled-cleanup` with `source: zad` as a safety net: a failed cleanup is not retried, and a deploy still running when the PR closes can create the deployment again
 
-   Without `container-tag`, every build of the PR is deleted: the versions tagged `pr-<number>` and `pr-<number>-*`. Only add `container-tag` when the images are tagged differently; `*` is a wildcard and several patterns are separated by whitespace.
+   Always write `container-tag` out, with the comment above it, so whoever reads the workflow sees what gets deleted. `pr-<number> pr-<number>-*` is every build of the PR, which is also what the action does without a tag. Adjust the patterns when the images are tagged differently; `*` is a wildcard and several patterns are separated by whitespace.
 
-   If `multi-component` is enabled, replace `container-org`/`container-name` with the `containers` JSON input (`tag` is optional and follows the same rule as `container-tag`):
+   If `multi-component` is enabled, replace `container-org`/`container-name`/`container-tag` with the `containers` JSON input, again with the tags written out:
 
 ```yaml
+          # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
           containers: |
             [
-              {"org": "${{ github.repository_owner }}", "name": "<image-1>"},
-              {"org": "${{ github.repository_owner }}", "name": "<image-2>"}
+              {"org": "${{ github.repository_owner }}", "name": "<image-1>", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"},
+              {"org": "${{ github.repository_owner }}", "name": "<image-2>", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"}
             ]
 ```
 
@@ -199,6 +202,8 @@ jobs:
           source: zad
           fail-on-error: true
           delete-container: true
+          # Every build of each closed PR; {pr} is the number from the deployment name
+          container-tag-patterns: 'pr-{pr} pr-{pr}-*'
           container-org: ${{ github.repository_owner }}
           container-name: ${{ github.event.repository.name }}
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
@@ -207,7 +212,7 @@ jobs:
    - `source: zad` finds the PR deployments in the ZAD project itself. The default, `github-environments`, only finds deployments that still have a GitHub environment
    - Without GitHub environments per PR (no `environment:` on the preview job), leave out `github-admin-token` and set `delete-github-env: false`
    - For more than one image, list the packages in `container-names` (whitespace or newline separated) instead of `container-name`
-   - `container-tag-patterns` (default `pr-{pr} pr-{pr}-*`) only needs setting when the preview images are tagged differently
+   - Write `container-tag-patterns` out, with its comment, even though `pr-{pr} pr-{pr}-*` is the default; adjust it when the preview images are tagged differently
 
    Add `concurrency: { group: scheduled-cleanup, cancel-in-progress: false }` when scheduled-cleanup is included.
 

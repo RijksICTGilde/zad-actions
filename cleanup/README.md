@@ -70,6 +70,8 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
     delete-container: true
     container-org: minbzk
     container-name: regelrecht-mvp
+    # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+    container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 ```
 
@@ -83,10 +85,11 @@ Removes a ZAD deployment and optionally cleans up associated GitHub resources (e
     project-id: my-project
     deployment-name: pr${{ github.event.pull_request.number }}
     delete-container: true
+    # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
     containers: |
       [
-        {"org": "my-org", "name": "frontend", "tag": "pr-${{ github.event.number }}"},
-        {"org": "my-org", "name": "api", "tag": "pr-${{ github.event.number }}"}
+        {"org": "my-org", "name": "frontend", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"},
+        {"org": "my-org", "name": "api", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"}
       ]
 ```
 
@@ -126,6 +129,8 @@ jobs:
           delete-container: true
           container-org: ${{ github.repository_owner }}
           container-name: ${{ github.event.repository.name }}
+          # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+          container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
           delete-pr-comment: true
 ```
@@ -190,6 +195,8 @@ For automated periodic cleanup of stale PR environments, use the dedicated [sche
     project-id: my-project
     delete-github-env: true
     delete-container: true
+    # Every build of each closed PR; {pr} is the number from the deployment name
+    container-tag-patterns: 'pr-{pr} pr-{pr}-*'
     container-org: my-org
     container-name: my-app
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
@@ -211,6 +218,8 @@ Check cleanup results and take action:
     delete-container: true
     container-org: ${{ github.repository_owner }}
     container-name: my-app
+    # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+    container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 
 - name: Report cleanup results

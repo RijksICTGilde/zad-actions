@@ -71,6 +71,8 @@ jobs:
           project-id: my-project
           environment-pattern: '^pr-?[0-9]+$'
           delete-container: true
+          # Every build of each closed PR; {pr} is the number from the deployment name
+          container-tag-patterns: 'pr-{pr} pr-{pr}-*'
           container-org: my-org
           container-name: my-app
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
@@ -89,6 +91,8 @@ Deployments are found in ZAD itself, so no GitHub environment per preview is nee
     fail-on-error: true
     delete-github-env: false
     delete-container: true
+    # Every build of each closed PR; {pr} is the number from the deployment name
+    container-tag-patterns: 'pr-{pr} pr-{pr}-*'
     container-org: my-org
     container-names: |
       my-app

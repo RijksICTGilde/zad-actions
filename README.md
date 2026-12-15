@@ -60,7 +60,8 @@ Reusable GitHub Actions for deploying to [ZAD](https://github.com/RijksICTGilde/
     delete-container: true
     container-org: my-org
     container-name: my-app
-    container-tag: pr-123
+    # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+    container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
     github-token: ${{ secrets.GITHUB_TOKEN }}
     github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
 ```
@@ -75,10 +76,11 @@ Reusable GitHub Actions for deploying to [ZAD](https://github.com/RijksICTGilde/
     project-id: my-project
     deployment-name: my-deployment
     delete-container: true
+    # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
     containers: |
       [
-        {"org": "my-org", "name": "frontend", "tag": "pr-123"},
-        {"org": "my-org", "name": "api", "tag": "pr-123"}
+        {"org": "my-org", "name": "frontend", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"},
+        {"org": "my-org", "name": "api", "tag": "pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*"}
       ]
 ```
 
@@ -107,6 +109,8 @@ jobs:
           source: zad
           fail-on-error: true
           delete-container: true
+          # Every build of each closed PR; {pr} is the number from the deployment name
+          container-tag-patterns: 'pr-{pr} pr-{pr}-*'
           container-org: my-org
           container-name: my-app
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
@@ -260,6 +264,8 @@ jobs:
           delete-container: true
           container-org: ${{ github.repository_owner }}
           container-name: ${{ github.event.repository.name }}
+          # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
+          container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
           delete-pr-comment: true
 ```

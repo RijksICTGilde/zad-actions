@@ -267,6 +267,9 @@ jobs:
           # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
           container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
+          # Bot PRs may have a preview too (a manual run), so clean them up; one without a preview ends as not_found.
+          # Only a PR Dependabot closes itself runs without secrets, so skip that one.
+          skip-bot-prs: ${{ github.actor == 'dependabot[bot]' }}
           delete-pr-comment: true
 ```
 

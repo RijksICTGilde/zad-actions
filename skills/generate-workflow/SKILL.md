@@ -163,11 +163,15 @@ jobs:
           # Every build of the PR: the moving pr-<n> and the fixed pr-<n>-<date>-<time>-<sha>
           container-tag: 'pr-${{ github.event.pull_request.number }} pr-${{ github.event.pull_request.number }}-*'
           github-admin-token: ${{ secrets.GITHUB_ADMIN_TOKEN }}
+          # Bot PRs may have a preview too (a manual run), so clean them up; one without a preview ends as not_found.
+          # Only a PR Dependabot closes itself runs without secrets, so skip that one.
+          skip-bot-prs: ${{ github.actor == 'dependabot[bot]' }}
 ```
 
    Rules for this workflow:
    - **Never add `actions/checkout`** or any step that runs code from the PR. `pull_request_target` runs with secrets and a write token, also for PRs from a fork. The cleanup action needs no checkout. Keep the comment above the steps in the generated file
    - Keep the `if:` guard: it skips PRs from a fork, which never got a preview because the deploy runs on `pull_request`
+   - Keep `skip-bot-prs: ${{ github.actor == 'dependabot[bot]' }}`. On `pull_request_target` a bot PR gets the secrets, so its preview (from a manual run) is cleaned up too, and one without a preview ends as `not_found`, which counts as clean. Only a run Dependabot starts itself, when it closes its own PR, gets no secrets, so that one is skipped
    - Tell the user that changes to this workflow only take effect after they are merged, since `pull_request_target` runs the file from the base branch
    - Recommend `scheduled-cleanup` with `source: zad` as a safety net: a failed cleanup is not retried, and a deploy still running when the PR closes can create the deployment again
 
@@ -234,4 +238,4 @@ jobs:
 - `pull-requests: write` permission is needed for `comment-on-pr` and `delete-pr-comment`
 - `packages: write` permission is needed for container deletion, and the repository needs the `Admin` role on the package (package settings, **Manage Actions access**)
 - ZAD URL pattern: `https://{component}-{deployment}-{project}.rig.prd1.gn2.quattro.rijksapps.nl`
-- Bot PRs (dependabot, renovate, pre-commit-ci, github-actions) are skipped by default. Add `skip-bot-prs: 'false'` to deploy/cleanup if the user wants bot PR deployments
+- Bot PRs (dependabot, renovate, pre-commit-ci, github-actions) are skipped by default. Add `skip-bot-prs: 'false'` to deploy if the user wants bot PR deployments; the cleanup workflow above already cleans up bot PRs
